@@ -167,14 +167,24 @@ function PasswordDialog(props: {
   onClose: () => void;
   run: (password: string) => Promise<void>;
   children?: React.ReactNode;
-  valid?: boolean;
+  /** ほかの入力に誤りがあるときの説明（無ければ null）。実行しようとしたときに表示する */
+  invalid?: string | null;
+  /** 実行しようとする前から、invalid の説明を表示する */
+  showInvalid?: boolean;
 }) {
   const [password, setPassword] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // 実行のボタンは、入力が空でも押せる状態にしておく（disabled にするのは実行中だけ）。
+  // 押したときに入力が足りなければ、その内容を入力欄の下に出す
+  const [tried, setTried] = useState(false);
   const submit = (e: FormEvent) => {
     e.preventDefault();
-    if (busy || password === "" || props.valid === false) return;
+    if (busy) return;
+    if (password === "" || props.invalid) {
+      setTried(true);
+      return;
+    }
     setBusy(true);
     setError(null);
     props
@@ -198,7 +208,7 @@ function PasswordDialog(props: {
             <button type="button" className="btn" onClick={props.onClose} disabled={busy}>
               {t.cfg.cancel}
             </button>
-            <button type="submit" className="btn primary" disabled={busy || password === "" || props.valid === false}>
+            <button type="submit" className="btn primary" disabled={busy}>
               {props.action}
             </button>
           </>
@@ -207,9 +217,26 @@ function PasswordDialog(props: {
         <p>{props.text}</p>
         <div className="form" style={{ marginTop: 12 }}>
           {props.children}
-          <label className="field">
+          {(tried || props.showInvalid) && props.invalid && (
+            <span className="field-error" role="alert">
+              {props.invalid}
+            </span>
+          )}
+          <label className={tried && password === "" ? "field invalid" : "field"}>
             {t.cfg.password}
-            <input type="password" autoComplete="current-password" autoFocus value={password} onChange={(e) => setPassword(e.target.value)} />
+            <input
+              type="password"
+              autoComplete="current-password"
+              autoFocus
+              aria-invalid={(tried && password === "") || undefined}
+              value={password}
+              onChange={(e) => setPassword(e.target.value)}
+            />
+            {tried && password === "" && (
+              <span className="field-error" role="alert">
+                {t.login.required}
+              </span>
+            )}
           </label>
           {error && (
             <div className="banner err" role="alert" style={{ margin: 0 }}>
@@ -283,7 +310,8 @@ export function MaintenanceRows(props: { onLoggedOut: () => void }) {
           text={t.sysEdit.passwordConfirm}
           action={t.sysEdit.change}
           onClose={close}
-          valid={next.length >= 10 && next === again}
+          invalid={next.length < 10 ? t.sysEdit.passwordTooShort : next !== again ? t.sysEdit.passwordMismatch : null}
+          showInvalid={again !== "" && next !== again}
           run={(current) =>
             api("system/password", { method: "POST", body: { current, new: next } }).then(() => {
               close();
@@ -298,7 +326,6 @@ export function MaintenanceRows(props: { onLoggedOut: () => void }) {
           <label className="field">
             {t.sysEdit.newPasswordAgain}
             <input type="password" autoComplete="new-password" value={again} onChange={(e) => setAgain(e.target.value)} />
-            {again !== "" && next !== again && <span className="field-error">{t.sysEdit.passwordMismatch}</span>}
           </label>
         </PasswordDialog>
       )}

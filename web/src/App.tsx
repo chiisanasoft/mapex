@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type { FormEvent } from "react";
 import { ApiError, api, setCsrf, setUnauthenticatedHandler } from "./api";
 import type { Session } from "./api";
@@ -163,10 +163,19 @@ function Login(props: { session: Session; onLogin: (csrf: string) => void }) {
   }, []);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // 空のまま送信しようとしたときに、入力欄の下に必須であることを出す。
+  // ボタンは、空でも押せる状態にしておく（disabled にするのは送信中だけ）
+  const [missing, setMissing] = useState(false);
+  const input = useRef<HTMLInputElement>(null);
 
   const submit = (e: FormEvent) => {
     e.preventDefault();
-    if (busy || password === "") return;
+    if (busy) return;
+    if (password === "") {
+      setMissing(true);
+      input.current?.focus();
+      return;
+    }
     setBusy(true);
     setError(null);
     api<{ csrf: string }>("session", { method: "POST", body: { password } })
@@ -198,22 +207,32 @@ function Login(props: { session: Session; onLogin: (csrf: string) => void }) {
                   {t.cfg.loginPending(confirm.remaining_secs)}
                 </div>
               )}
-              <label className="field">
+              <label className={missing ? "field invalid" : "field"}>
                 {t.login.password}
                 <input
+                  ref={input}
                   type="password"
                   autoComplete="current-password"
                   autoFocus
+                  aria-invalid={missing || undefined}
                   value={password}
-                  onChange={(e) => setPassword(e.target.value)}
+                  onChange={(e) => {
+                    setPassword(e.target.value);
+                    setMissing(false);
+                  }}
                 />
+                {missing && (
+                  <span className="field-error" role="alert">
+                    {t.login.required}
+                  </span>
+                )}
               </label>
               {error && (
                 <div className="banner err" role="alert" style={{ margin: 0 }}>
                   {error}
                 </div>
               )}
-              <button type="submit" className="btn primary" disabled={busy || password === ""}>
+              <button type="submit" className="btn primary" disabled={busy}>
                 {busy ? t.login.submitting : t.login.submit}
               </button>
             </form>

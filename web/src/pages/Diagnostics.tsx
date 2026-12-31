@@ -81,9 +81,16 @@ export function Diagnostics() {
   const [error, setError] = useState<string | null>(null);
   const [result, setResult] = useState<{ tool: Tool; data: CommandResult | DnsResult } | null>(null);
 
+  // 宛先が空のまま実行しようとしたときに、必須であることを出す（ボタンは、空でも押せる状態にしておく）
+  const [missing, setMissing] = useState(false);
+
   const run = (e: FormEvent) => {
     e.preventDefault();
-    if (busy || target.trim() === "") return;
+    if (busy) return;
+    if (target.trim() === "") {
+      setMissing(true);
+      return;
+    }
     setBusy(true);
     setError(null);
     setResult(null);
@@ -112,22 +119,27 @@ export function Diagnostics() {
                       setTool(x);
                       setResult(null);
                       setError(null);
+                      setMissing(false);
                     }}
                   >
                     {t.diag[x]}
                   </button>
                 ))}
               </div>
-              <label className="field grow">
+              <label className={missing ? "field grow invalid" : "field grow"}>
                 {tool === "dns" ? t.diag.hostname : t.diag.target}
                 <input
                   type="text"
+                  aria-invalid={missing || undefined}
                   value={target}
                   maxLength={253}
                   spellCheck={false}
                   autoCapitalize="off"
                   autoComplete="off"
-                  onChange={(e) => setTarget(e.target.value)}
+                  onChange={(e) => {
+                    setTarget(e.target.value);
+                    setMissing(false);
+                  }}
                 />
               </label>
               {tool === "dns" && (
@@ -143,10 +155,15 @@ export function Diagnostics() {
                   />
                 </label>
               )}
-              <button type="submit" className="btn primary" disabled={busy || target.trim() === ""}>
+              <button type="submit" className="btn primary" disabled={busy}>
                 {busy ? t.diag.running : t.diag.run}
               </button>
             </div>
+            {missing && (
+              <p className="field-error" role="alert" style={{ marginTop: 6 }}>
+                {tool === "dns" ? t.diag.hostnameRequired : t.diag.targetRequired}
+              </p>
+            )}
           </form>
           <p className="note" style={{ marginTop: 10 }}>
             {tool === "ping" && `${t.diag.pingNote} `}

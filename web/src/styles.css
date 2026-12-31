@@ -15,8 +15,11 @@
   --text-2: #525252;
   --text-3: #6f6f6f;
   --accent: #161616;
+  --accent-hover: #383838;
   --accent-soft: #ebebeb;
   --on-accent: #ffffff;
+  --disabled-bg: #ebebeb;
+  --disabled-text: #636363;
   --ok: #178a4c;
   --ok-soft: #e3f4ea;
   --warn: #a15c00;
@@ -47,8 +50,11 @@
   --text-2: #b0b0b0;
   --text-3: #8c8c8c;
   --accent: #f2f2f2;
+  --accent-hover: #ffffff;
   --accent-soft: #2a2a2a;
   --on-accent: #0a0a0a;
+  --disabled-bg: #2a2a2a;
+  --disabled-text: #9a9a9a;
   --ok: #4cc38a;
   --ok-soft: #153224;
   --warn: #e5a94a;
@@ -375,6 +381,13 @@ a {
 .banner.err { background: var(--err-soft); border-color: transparent; color: var(--err); }
 .banner.info { background: var(--accent-soft); border-color: transparent; }
 
+/* 帯の中の注記は、帯の文字の色にする（補助の文字の色 --text-3 は、色の付いた地の上ではコントラストが足りない） */
+.banner .note,
+.banner .muted,
+.banner .hint {
+  color: inherit;
+}
+
 /* ---- 項目と値 ---- */
 .kv {
   display: grid;
@@ -473,8 +486,8 @@ td.num {
 }
 
 .btn.primary:hover:not(:disabled) {
-  background: color-mix(in srgb, var(--accent) 82%, var(--surface));
-  border-color: transparent;
+  background: var(--accent-hover);
+  border-color: var(--accent-hover);
 }
 
 input[type="checkbox"],
@@ -489,11 +502,46 @@ input[type="radio"] {
   justify-content: flex-start;
 }
 
+/* 使えない状態（disabled）は、不透明度で薄くせず、テーマごとの色で示す。
+   不透明度で薄くすると、主ボタン（黒・白）が背景と混ざって中間のグレーになり、文字が読みにくくなるため。
+   地は --disabled-bg、文字は --disabled-text（地とのコントラスト比は 4.5 以上）、枠は --border-strong */
 .btn:disabled,
+.btn.primary:disabled,
+.tabs button:disabled:not([aria-pressed="true"]) {
+  background: var(--disabled-bg);
+  border-color: var(--border-strong);
+  color: var(--disabled-text);
+  cursor: not-allowed;
+}
+
+.btn.quiet:disabled {
+  background: transparent;
+  border-color: transparent;
+}
+
 input:disabled,
 select:disabled {
-  opacity: 0.55;
   cursor: not-allowed;
+}
+
+input[type="text"]:disabled,
+input[type="password"]:disabled,
+input[type="search"]:disabled,
+select:disabled,
+label.field select:disabled,
+.edit-table select:disabled {
+  background: var(--disabled-bg);
+  border-color: var(--border-strong);
+  color: var(--disabled-text);
+  /* Safari は、disabled の入力欄の文字を独自の色と不透明度で描く。指定した色で描かせる */
+  -webkit-text-fill-color: var(--disabled-text);
+  opacity: 1;
+}
+
+/* 入力例（placeholder）の色は、ブラウザーの既定（薄いグレー）に任せず、補助の文字の色にする */
+::placeholder {
+  color: var(--text-3);
+  opacity: 1;
 }
 
 input[type="text"],
@@ -677,6 +725,24 @@ label.field {
   border-right-width: 0 !important;
   border-bottom-width: 0 !important;
   border-left-width: 0 !important;
+}
+
+/* 凡例を押して隠した系列：uPlot の既定は不透明度 0.3 で、文字が読めなくなる。文字は色と取り消し線で示し、印だけを薄くする */
+.chart .u-legend .u-off > * {
+  opacity: 1;
+}
+
+.chart .u-legend .u-off th,
+.chart .u-legend .u-off .u-value {
+  color: var(--disabled-text);
+}
+
+.chart .u-legend .u-off th {
+  text-decoration: line-through;
+}
+
+.chart .u-legend .u-off .u-marker {
+  opacity: 0.35;
 }
 
 /* 時刻の項目には系列が無いので、印の場所を取らない */

@@ -165,6 +165,7 @@ function ApplyDialog(props: { onClose: () => void; onApplied: (status: ConfigSta
   const [busy, setBusy] = useState(false);
   const [timeout, setTimeoutSecs] = useState(60);
   const [password, setPassword] = useState("");
+  const [missing, setMissing] = useState(false);
 
   useEffect(() => {
     api<ConfigPending>("config/pending")
@@ -177,6 +178,11 @@ function ApplyDialog(props: { onClose: () => void; onApplied: (status: ConfigSta
 
   const apply = () => {
     if (!pending) return;
+    // 適用のボタンは、パスワードが空でも押せる状態にしておき、押したときに必須であることを出す
+    if (pending.password_required === true && password === "") {
+      setMissing(true);
+      return;
+    }
     setBusy(true);
     setError(null);
     const body = { version: pending.version, timeout_secs: timeout, ...(pending.password_required ? { password } : {}) };
@@ -219,7 +225,7 @@ function ApplyDialog(props: { onClose: () => void; onApplied: (status: ConfigSta
           <button type="button" className="btn" onClick={discard} disabled={busy || !pending?.pending}>
             {t.cfg.discard}
           </button>
-          <button type="button" className="btn primary" onClick={apply} disabled={busy || !pending?.pending || (pending.password_required === true && password === "")}>
+          <button type="button" className="btn primary" onClick={apply} disabled={busy || !pending?.pending}>
             {busy ? t.cfg.applying : t.cfg.apply}
           </button>
         </>
@@ -255,9 +261,24 @@ function ApplyDialog(props: { onClose: () => void; onApplied: (status: ConfigSta
           {pending.password_required && (
             <div className="form" style={{ marginTop: 12 }}>
               <p className="note">{t.cfg.passwordForRestore}</p>
-              <label className="field">
+              <label className={missing ? "field invalid" : "field"}>
                 {t.cfg.password}
-                <input type="password" autoComplete="current-password" value={password} disabled={busy} onChange={(e) => setPassword(e.target.value)} />
+                <input
+                  type="password"
+                  autoComplete="current-password"
+                  aria-invalid={missing || undefined}
+                  value={password}
+                  disabled={busy}
+                  onChange={(e) => {
+                    setPassword(e.target.value);
+                    setMissing(false);
+                  }}
+                />
+                {missing && (
+                  <span className="field-error" role="alert">
+                    {t.login.required}
+                  </span>
+                )}
               </label>
             </div>
           )}
