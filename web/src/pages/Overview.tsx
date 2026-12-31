@@ -7,7 +7,7 @@ import { Card, KV, Load, Mono, Page, StatusText, bps, duration, num, stateTone, 
 
 const protos: Proto[] = ["tcp", "udp", "icmp"];
 const HISTORY = 300;
-// グラフの 2 本目の系列の破線（線 6・間隔 4）
+// グラフの、LAN から WAN への系列の破線（線 6・間隔 4）
 const DASH = [6, 4];
 
 type Point = Rates & { t: number };
@@ -53,10 +53,10 @@ export function Overview(props: { theme: string }) {
   const fmtBps = useCallback((v: number) => bps(v), []);
   const fmtPps = useCallback((v: number) => `${num(Math.round(v))} pps`, []);
   const css = (name: string) => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
-  // 配色は、テーマが変わったときに読み直す。プロトコルでも状態でもない系列なので、無彩色にする
-  // （1 本目は実線、2 本目は薄い色の破線で区別する）
+  // 配色は、テーマが変わったときに読み直す。系列の色と線の種類は、通信の向きで決める：
+  // WAN から LAN へ（受信）は --flow-in の実線、LAN から WAN へ（送信）は --flow-out の破線。2 つのグラフで同じにする
   const colors = useMemo(
-    () => ({ a: css("--text"), b: css("--text-2") }),
+    () => ({ in: css("--flow-in"), out: css("--flow-out") }),
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [props.theme],
   );
@@ -165,8 +165,8 @@ export function Overview(props: { theme: string }) {
                 timeLabel={t.overview.time}
                 format={fmtBps}
                 series={[
-                  { label: t.overview.rx, color: colors.a, values: points.map((p) => p.wan_rx_bps) },
-                  { label: t.overview.tx, color: colors.b, dash: DASH, values: points.map((p) => p.wan_tx_bps) },
+                  { label: t.overview.rx, color: colors.in, values: points.map((p) => p.wan_rx_bps) },
+                  { label: t.overview.tx, color: colors.out, dash: DASH, values: points.map((p) => p.wan_tx_bps) },
                 ]}
               />
               <p className="note">{t.overview.historyNote}</p>
@@ -195,8 +195,8 @@ export function Overview(props: { theme: string }) {
                 timeLabel={t.overview.time}
                 format={fmtPps}
                 series={[
-                  { label: t.overview.ppsOut, color: colors.a, values: points.map((p) => p.out_pps) },
-                  { label: t.overview.ppsIn, color: colors.b, dash: DASH, values: points.map((p) => p.in_pps) },
+                  { label: t.overview.ppsOut, color: colors.out, dash: DASH, values: points.map((p) => p.out_pps) },
+                  { label: t.overview.ppsIn, color: colors.in, values: points.map((p) => p.in_pps) },
                 ]}
               />
               <p className="note">{t.common.updatedEvery}</p>

@@ -21,6 +21,12 @@ function cssVar(name: string): string {
   return getComputedStyle(document.documentElement).getPropertyValue(name).trim();
 }
 
+/** #rrggbb の色に、不透明度を付ける（それ以外の形式の色は、塗りなしにする） */
+function alpha(color: string, opacity: number): string {
+  if (!/^#[0-9a-f]{6}$/i.test(color)) return "transparent";
+  return color + Math.round(opacity * 255).toString(16).padStart(2, "0");
+}
+
 export function Chart(props: {
   /** 時刻（UNIX 秒） */
   times: number[];
@@ -47,8 +53,19 @@ export function Chart(props: {
       width: Math.max(el.clientWidth, 200),
       height,
       cursor: { drag: { x: false, y: false } },
-      // 凡例の印も、破線の系列は破線にする
-      legend: { live: true, markers: { dash: (u, i) => (u.series[i].dash?.length ? "dashed" : "solid") } },
+      // 凡例の印は、系列の色にする。実線の系列は塗り、破線の系列は破線の枠に薄い塗り
+      legend: {
+        live: true,
+        markers: {
+          dash: (u, i) => (u.series[i].dash?.length ? "dashed" : "solid"),
+          stroke: (_u, i) => props.series[i - 1]?.color ?? "transparent",
+          fill: (u, i) => {
+            const color = props.series[i - 1]?.color;
+            if (!color) return "transparent";
+            return u.series[i].dash?.length ? alpha(color, 0.25) : color;
+          },
+        },
+      },
       scales: { x: { time: true }, y: { range: (_u, _min, max) => [0, Math.max(max * 1.15, 1)] } },
       axes: [
         {
@@ -70,6 +87,8 @@ export function Chart(props: {
         ...props.series.map((s) => ({
           label: s.label,
           stroke: s.color,
+          // 線の下を、系列の色で薄く塗る
+          fill: alpha(s.color, 0.1),
           dash: s.dash,
           width: 2,
           points: { show: false },

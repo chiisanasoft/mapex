@@ -1,7 +1,10 @@
 /* 配色とレイアウト。ライトとダークは、data-theme（無ければ OS の設定）で切り替える。
    画面は無彩色（白・黒・グレー）。色を使うのは、プロトコル（--tcp・--udp・--icmp）と
    状態（--ok・--warn・--err）だけ。--accent は、主ボタン・選択中の項目・チェックボックス・
-   フォーカスの枠に使う色で、ライトでは黒、ダークでは白。その上の文字は --on-accent。 */
+   フォーカスの枠に使う色で、ライトでは黒、ダークでは白。その上の文字は --on-accent。
+   グラフの系列は、通信の向きで色を分ける：--flow-in は WAN から LAN へ（受信）、--flow-out は LAN から WAN へ（送信）。
+   明るい水色と暗い赤紫の組み合わせで、色相と明るさの両方が違う（色覚の型によらず見分けやすくするため）。
+   状態の色（緑・黄・赤）とプロトコルの色（青・橙・紫）とは別の色にしてある。 */
 :root {
   --bg: #f5f5f5;
   --surface: #ffffff;
@@ -23,6 +26,8 @@
   --tcp: #1d5fe0;
   --udp: #d97f06;
   --icmp: #7c5cd6;
+  --flow-in: #1098d1;
+  --flow-out: #8f1a70;
   --free: #ebebeb;
   --reserved: #cfcfcf;
   --shadow: 0 1px 2px rgba(0, 0, 0, 0.05);
@@ -53,6 +58,8 @@
   --tcp: #5b93f2;
   --udp: #eb9a2e;
   --icmp: #9d84e6;
+  --flow-in: #6fd8ee;
+  --flow-out: #cf3f9f;
   --free: #242424;
   --reserved: #454545;
   --shadow: none;
