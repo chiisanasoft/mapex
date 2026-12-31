@@ -235,7 +235,7 @@ trap_version = "v3"                  # v3 | v2c
 # mapex serve（unit は mapex-console.service）が、HTTPS（自己署名証明書）で待ち受ける。
 # この節は、/etc/mapex/console.toml に書いてもよい（mapex run・mapex net は、この節を読み飛ばす）。
 # 起動の前に、/etc/mapex/console（権限 700）を作り、sudo mapex serve passwd で管理者パスワードを設定する。
-# 読み取り・診断・ログインと、設定の変更（保留・適用・確定）。手順は docs/deploy.md §8。
+# 読み取り・通信の診断・システム診断・ログインと、設定の変更（保留・適用・確定）。手順は docs/deploy.md §8。
 #
 # [console]
 # enabled = true
@@ -245,3 +245,8 @@ trap_version = "v3"                  # v3 | v2c
 # port = 8443
 # アドレス以外の名前で画面を開く場合に、許可する名前を書く。
 # hostnames = ["router.example"]
+# システム診断（画面の「システム診断」）が、疎通の確認に使う宛先。どれも省略できる。
+# 省略時：IPv4 は [backup] monitor_target（あれば）、無ければ 8.8.8.8。IPv6 は 2001:4860:4860::8888。名前は example.com。
+# check_ipv4 = "8.8.8.8"
+# check_ipv6 = "2001:4860:4860::8888"
+# check_name = "example.com"

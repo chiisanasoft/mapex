@@ -267,7 +267,7 @@
       - nftables：`[snmp]`が有効なとき、管理用のIFでUDP 161を通す。LAN側は制限が無いので、読み出し元はsnmpdの設定で限定する。WAN・予備の回線・制限つきのセグメントからは届かない
       - コマンド：`mapex svc gen snmpd`・`mapex svc needed snmpd`。`mapex svc plan`は、communityを伏せて表示する
     - 必要なパッケージ（Ubuntu 24.04）：`rsyslog`（実機に導入済み）、`snmpd`（**実機に導入済み**。2026-12-30）。`snmpd`を導入すると既定の`snmpd.service`が起動するので、導入の後に停止して無効にする（実機では停止・無効化済み）。確認用のクライアント（パッケージ`snmp`）は、実機に導入していない（確認のときは、一時ディレクトリに展開して使う。`testbed/README.md`）
-    - 確認：`cargo test`は214件（下の「管理画面」）、testbedの`mon-check.sh`（24項目。Dockerと、実機の名前空間（2026-12-30。物理ポートを使う2構成）。実機での実行には`MAPEX_MON_RSYSLOG_DIR`の指定が要る＝rsyslogdのAppArmorのため）。AppArmorが有効なrsyslogdが、mapexの置いた断片を読んでUDPで送れることは、実機の名前空間で確認した
+    - 確認：`cargo test`は239件（下の「管理画面」）、testbedの`mon-check.sh`（24項目。Dockerと、実機の名前空間（2026-12-30。物理ポートを使う2構成）。実機での実行には`MAPEX_MON_RSYSLOG_DIR`の指定が要る＝rsyslogdのAppArmorのため）。AppArmorが有効なrsyslogdが、mapexの置いた断片を読んでUDPで送れることは、実機の名前空間で確認した
     - 未確認：ホストの`/etc/rsyslog.d`に置く断片そのものと、`rsyslog.service`を`net up`・`net down`が起動し直す動作、journaldが優先度の印を読むこと、`mapex-snmpd`のsystemdでの動作、IPv6でのSNMP
   - **再起動からプレフィックスの取得までのLAN側の動作（2026-12-28。testbedの`lan-check.sh`で確認）**：DHCP（IPv4）は配る。DNSの中継は、上流が無いので拒否（REFUSED）をすぐに返す。RAは出ない。IPv4の転送はできない。取得の後、dnsmasqを起動し直さずに、DNSの上流とRAが入る。NTPの取得の前の応答は未確認。詳細は`crates/mapex/systemd/README.md`
   - **管理用のIFのARPの設定と、gratuitous ARP（2026-12-30の実装。testbedで確認。実際のスイッチと端末では未確認）**
@@ -278,12 +278,21 @@
     - testbedの値（`mapex run`の起動から、端末の側でMACアドレスが置き換わるまで）：LAN側がixgbeの直結の構成（実機の名前空間）で5.6秒、vethの構成で1.0秒。直結の構成では、XDPを載せるときのリンク断で端末の側のリンクも落ちるので、端末の側をgratuitous ARPから新しい項目を作る設定にして確認した
     - 制限：`mode = "fallback"`では`net up`の分だけ。端末がgratuitous ARPを受け付けるかは端末による
     - 未確認：gratuitous ARPで端末が切り替わるまでの時間（2026-12-31の切り替えでは、家のLANの端末から通信できた。時間は計測していない）、リンクが上がっていない状態での`net up`の動作（実物では見ていない）
-  - **管理画面（mapex console。2026-12-31の実装。読み取り・診断・ログインと、設定の変更（保留・適用・確定）。testbedのDockerで確認。実機に導入済み。ブラウザーでの表示は確認中）**
+  - **管理画面（mapex console。2026-12-31の実装。読み取り・診断・ログインと、設定の変更（保留・適用・確定）。2027-01-01に、システム診断を追加。testbedのDockerで確認。実機に導入済み。ブラウザーでの表示は確認中）**
     - `mapex serve`が、HTTPS（自己署名証明書）で待ち受けるAPIサーバーと画面を提供する。`mapex run`とは別のプロセスで、`mapex run`が止まっていても動く（その状態を表示する）。サブコマンド：`mapex serve passwd`（管理者パスワードの設定）、`mapex serve needed`（動かす設定かどうかを終了コードで返す）
-    - 設定は`[console]`（`enabled`・`listen`・`port`・`hostnames`）。**既定は無効**。`/etc/mapex/mapex.toml`と`/etc/mapex/console.toml`のどちらにも書ける。`port`の既定は8443。`listen`の既定はルーターのLAN側のアドレス。`hostnames`は、アドレス以外の名前で画面を開く場合に書く
+    - 設定は`[console]`（`enabled`・`listen`・`port`・`hostnames`。システム診断の疎通の宛先の`check_ipv4`・`check_ipv6`・`check_name`）。**既定は無効**。`/etc/mapex/mapex.toml`と`/etc/mapex/console.toml`のどちらにも書ける。`port`の既定は8443。`listen`の既定はルーターのLAN側のアドレス。`hostnames`は、アドレス以外の名前で画面を開く場合に書く
     - unit：`mapex-console.service`（`mapex-net`の後に起動。`[console]`が有効でなければ起動しない）
     - 導入の手順（`docs/deploy.md` §8）：`/etc/mapex/console`（権限700。証明書・鍵・パスワード・保留中の設定・セッションの保存の置き場所）を作る→`mapex serve passwd`でパスワードを設定する（`/etc/mapex/console/passwd`、権限600）→unitを起動する。以前の置き場所（`/etc/mapex/console.passwd`）のファイルは、新しい置き場所に一度も書いていないあいだだけ読む。画面からパスワードを変更した場合は、以前のファイルを手で消す
-    - **読み取り・診断**：ログイン、12画面の読み取り（概要、NATテーブル、接続機器、統計、インターフェース、MAP-E設定、LAN、ファイアウォール、ポート開放、通知、診断、システム）、状態の更新の配信（SSE）、診断（ping・traceroute・DNS）、ログの表示、設定ファイルのダウンロード（秘密の値は伏せる）
+    - **読み取り・診断**：ログイン、13画面の読み取り（概要、NATテーブル、接続機器、統計、インターフェース、MAP-E設定、LAN、ファイアウォール、ポート開放、通知、システム診断、通信の診断、システム）、状態の更新の配信（SSE）、通信の診断（ping・traceroute・DNS。2027-01-01に、画面の名前を「診断」から変えた）、ログの表示、設定ファイルのダウンロード（秘密の値は伏せる）
+    - **システム診断（2027-01-01の追加。Dockerのtestbedで確認。実機でも1回確認した）**
+      - ルーターが正常に、安全に動いているかを、画面（「ツール」の「システム診断」）から点検する。何も変更しない。25項目を、動作（13）・ホスト（7）・セキュリティ（5）の3区分で点検する。項目は設定に応じて出す（NAT表・NICの設定・起動オプションは`mode = "xdp"`のときだけ、予備の回線は`[backup]`が有効なときだけ）
+      - 項目ごとに、状態（正常・注意・異常・確認できない）、判断の理由、対処を出す。項目と判断の基準の表は`crates/mapex/systemd/README.md`の「システム診断」
+      - 全体の上限は15秒（終わらなかった項目は「確認できない」）。同時の実行は1つ。APIは`POST /api/v1/selfcheck`・`GET /api/v1/selfcheck`と、`GET /api/v1/selfcheck/report?format=text|json`（結果のダウンロード）
+      - 直近の結果は、管理画面のプロセスのメモリーに持つ（管理画面を起動し直すと消える）。概要の画面に、直近の結果を1行で出す
+      - 結果に、契約者固有の値（プレフィックス、WAN側のアドレスなど）と秘密の値を入れない
+      - 疎通の宛先は`[console] check_ipv4`・`check_ipv6`・`check_name`（どれも省略できる）。既定は、IPv4が`[backup] monitor_target`（あれば）か`8.8.8.8`、IPv6が`2001:4860:4860::8888`、名前が`example.com`
+      - 「導入時のままの管理者パスワード」は判定できない（既定のパスワードが無いため）。パスワードのファイルが365日より古ければ、注意にする
+      - 実機（2027-01-01。1回）：制限つきのunitの中から、すべての項目を点検できた（「確認できない」は0）。所要は1.0秒。結果は、異常0・注意2・正常22（注意は、未適用のセキュリティの更新と、以前の置き場所に残っているパスワードのファイル）
     - **設定の変更（保留・適用・確定）**
       - 管理画面は、設定ファイル（`mapex.toml`）を自分で書かない。unitも自分で起動し直さない。変更は保留（`/etc/mapex/console/pending.toml`、権限600）に置き、`mapex config`（下の「設定の検査・比較・適用」）を呼ぶ。適用・確定・戻しは`systemd-run`経由で実行する（unitの制限の外で動き、管理画面が止まっても続く）
       - **画面から編集できる範囲**：`[lan] address`、`[dhcp]`（固定の割り当てを含む）、`[dns]`、`[lan_ipv6]`、`[ntp]`、`[datapath] mode`（データパスの切り替え）、`[timeouts]`、`[syslog]`、`[snmp]`（communityは書き込みだけで、APIにも差分にも出さない）。追加（2026-12-31。実機に導入済み）：`[[segments]]`・`[[routes]]`（「インターフェース」の画面）、`[[forward_rules]]`（「ファイアウォール」の画面。並べ替えができる）、`[[port_forwards]]`（「ポート開放」の画面）。表の配列は、一覧の全体を置き換える（その節の中のコメントは残らない）
@@ -317,7 +326,7 @@
         - fallback→xdpを適用→確定。通信が止まったのは約16秒
         - 通常経路（fallback）だけの状態でも、端末のIPv4の通信が通った
       - **実機で未確認**：LAN側のアドレスの変更（新しいアドレスでの確定）、適用の失敗時（`mapex-net`の起動の失敗）の戻し、適用の途中での中断と、再起動時の`recover`
-    - 確認：`cargo test`は214件（2026-12-31。`lan_drop_race`のイベントの追加の後。Dockerのtestbedで実行。うち`mapex`は148件）。実機でのビルドでは、導入した版で単体テスト170件が成功した（`mapex`と`mapex-core`の合計）。testbedの`console-check.sh`（147項目。Docker、vethだけの構成。設定の変更は実物の`mapex config`につなぎ、systemctl・systemd-runは差し替え）
+    - 確認：`cargo test`は239件（2027-01-01。システム診断の追加の後。Dockerのtestbedで実行。うち`mapex`は173件）。実機でのビルドでは、導入した版で単体テスト196件が成功した（`mapex`と`mapex-core`の合計）。testbedの`console-check.sh`（166項目。うちシステム診断は19。Docker、vethだけの構成。設定の変更は実物の`mapex config`につなぎ、systemctl・systemd-runは差し替え）
     - 未確認：ブラウザーでの表示（実際のバックエンドにつないだ状態。確認中）、実際のバックエンドにつないだブラウザーでの編集、LAN側のアドレスの変更の後の新しいアドレスでの確定、待ち受けの変更での起動し直し、画面からの`mapex run`の起動し直しと本体の再起動（実物）、`[ntp]`・`[syslog]`・`[dns]`の変更（設定の断片の置き直しだけになる適用）、HTTP/2のkeep-aliveとヘッダーの読み取りのタイムアウトで接続が切れること（設定を入れただけ）、tracerouteの実行（実機にあるのはtracepath）、セグメント・予備の回線・`[syslog]`・`[snmp]`を有効にした設定でのAPIの内容、IPv6のアドレスでの待ち受け、セグメント・静的経路・セグメント間の規則の編集の適用（増設するカードが無いため、実機では未確認。testbedでも保留と差分まで）
   - **設定の検査・比較・適用（`mapex config`。2026-12-31の実装。testbedで確認。実機では、管理画面経由で一部を確認）**
     - 管理画面とSSHから、同じ手順で設定ファイル（`/etc/mapex/mapex.toml`）を変更するためのコマンド。`--json`を付けると、結果をJSONの1行で出力する。仕様の正本は`crates/mapex/systemd/README.md`の「設定の検査・比較・適用」。SSHからの使い方は`docs/deploy.md` §8
