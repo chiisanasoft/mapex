@@ -649,8 +649,39 @@ label.field {
   padding-top: 4px;
 }
 
+/* 凡例は uPlot が table で作る。画面の表（th・td）の背景・罫線・固定表示・余白が効かないようにする */
+.chart .u-legend th,
+.chart .u-legend td {
+  padding: 2px 4px;
+  border-bottom: none;
+  background: none;
+  position: static;
+  vertical-align: middle;
+}
+
+.chart .u-legend th {
+  font-weight: 400;
+  color: var(--text-2);
+}
+
 .chart .u-legend .u-value {
   font-family: var(--mono);
+  color: var(--text);
+}
+
+/* 凡例の印は、系列の線の見本にする（色と、実線・破線）。uPlot は枠つきの四角を作るので、上の辺だけを残す */
+.chart .u-legend .u-marker {
+  width: 22px;
+  height: 0;
+  margin-right: 6px;
+  border-right-width: 0 !important;
+  border-bottom-width: 0 !important;
+  border-left-width: 0 !important;
+}
+
+/* 時刻の項目には系列が無いので、印の場所を取らない */
+.chart .u-legend .u-series:first-child .u-marker {
+  display: none;
 }
 
 /* カーソルの線：uPlot の既定は青みのあるグレーなので、無彩色に置き換える */

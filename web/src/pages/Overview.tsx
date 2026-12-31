@@ -3,6 +3,7 @@ import { api } from "../api";
 import type { History, NatSummaries, Proto, Rates, Status } from "../api";
 import { Chart } from "../Chart";
 import { t } from "../ja";
+import { cssVar } from "../theme";
 import { Card, KV, Load, Mono, Page, StatusText, bps, duration, num, stateTone, useApi, useLive } from "../ui";
 
 const protos: Proto[] = ["tcp", "udp", "icmp"];
@@ -52,11 +53,10 @@ export function Overview(props: { theme: string }) {
   const times = useMemo(() => points.map((p) => p.t / 1000), [points]);
   const fmtBps = useCallback((v: number) => bps(v), []);
   const fmtPps = useCallback((v: number) => `${num(Math.round(v))} pps`, []);
-  const css = (name: string) => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
   // 配色は、テーマが変わったときに読み直す。系列の色と線の種類は、通信の向きで決める：
   // WAN から LAN へ（受信）は --flow-in の実線、LAN から WAN へ（送信）は --flow-out の破線。2 つのグラフで同じにする
   const colors = useMemo(
-    () => ({ in: css("--flow-in"), out: css("--flow-out") }),
+    () => ({ in: cssVar("--flow-in"), out: cssVar("--flow-out") }),
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [props.theme],
   );

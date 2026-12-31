@@ -18,14 +18,7 @@ import { NotifyPage } from "./pages/Notify";
 import { Diagnostics } from "./pages/Diagnostics";
 import { SystemPage } from "./pages/System";
 import { Logo } from "./Logo";
-
-type Theme = "light" | "dark";
-
-function initialTheme(): Theme {
-  const saved = localStorage.getItem("mapex-theme");
-  if (saved === "light" || saved === "dark") return saved;
-  return window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
-}
+import { initialTheme, saveTheme, type Theme } from "./theme";
 
 const routes = [
   { group: t.nav.groupMonitor, items: [
@@ -243,10 +236,6 @@ export function App() {
   const [error, setError] = useState<string | null>(null);
   const [theme, setTheme] = useState<Theme>(initialTheme);
 
-  useEffect(() => {
-    document.documentElement.dataset.theme = theme;
-  }, [theme]);
-
   const check = useCallback(() => {
     api<Session>("session")
       .then((s) => {
@@ -269,11 +258,10 @@ export function App() {
   };
 
   const toggleTheme = () => {
-    setTheme((current) => {
-      const next = current === "dark" ? "light" : "dark";
-      localStorage.setItem("mapex-theme", next);
-      return next;
-    });
+    const next: Theme = theme === "dark" ? "light" : "dark";
+    // data-theme を先に書く。描画の中で読む CSS 変数（グラフの色）が、新しいテーマの値になるようにするため
+    saveTheme(next);
+    setTheme(next);
   };
 
   if (error && !session) {

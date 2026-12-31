@@ -2,6 +2,7 @@
 import { useEffect, useRef } from "react";
 import uPlot from "uplot";
 import "uplot/dist/uPlot.min.css";
+import { cssVar } from "./theme";
 
 export interface Series {
   label: string;
@@ -17,15 +18,11 @@ function clock(secs: number, withSeconds: boolean): string {
   return `${p(d.getHours())}:${p(d.getMinutes())}${withSeconds || d.getSeconds() !== 0 ? `:${p(d.getSeconds())}` : ""}`;
 }
 
-function cssVar(name: string): string {
-  return getComputedStyle(document.documentElement).getPropertyValue(name).trim();
-}
-
-/** #rrggbb の色に、不透明度を付ける（それ以外の形式の色は、塗りなしにする） */
-function alpha(color: string, opacity: number): string {
-  if (!/^#[0-9a-f]{6}$/i.test(color)) return "transparent";
-  return color + Math.round(opacity * 255).toString(16).padStart(2, "0");
-}
+/** 系列の線の幅（CSS ピクセル）。グリッド（1px）より太くして、線が先に目に入るようにする */
+const LINE_WIDTH = 2.5;
+/** 横軸の目盛りの間隔の下限（CSS ピクセル）。時刻のラベル（hh:mm:ss。12px で約 52px）が隣と重ならない幅にする。
+ *  uPlot の既定（50px）では、表示する時間の幅によって、ラベルが隣と接する */
+const X_TICK_SPACE = 84;
 
 export function Chart(props: {
   /** 時刻（UNIX 秒） */
@@ -53,23 +50,21 @@ export function Chart(props: {
       width: Math.max(el.clientWidth, 200),
       height,
       cursor: { drag: { x: false, y: false } },
-      // 凡例の印は、系列の色にする。実線の系列は塗り、破線の系列は破線の枠に薄い塗り
+      // 凡例の印は、系列の線の見本にする（系列の色で、実線か破線。形は styles.css の .u-marker）
       legend: {
         live: true,
         markers: {
+          width: 3,
           dash: (u, i) => (u.series[i].dash?.length ? "dashed" : "solid"),
           stroke: (_u, i) => props.series[i - 1]?.color ?? "transparent",
-          fill: (u, i) => {
-            const color = props.series[i - 1]?.color;
-            if (!color) return "transparent";
-            return u.series[i].dash?.length ? alpha(color, 0.25) : color;
-          },
+          fill: () => "transparent",
         },
       },
       scales: { x: { time: true }, y: { range: (_u, _min, max) => [0, Math.max(max * 1.15, 1)] } },
       axes: [
         {
           stroke: axis,
+          space: X_TICK_SPACE,
           grid: { stroke: grid, width: 1 },
           ticks: { stroke: grid },
           values: (_u, ticks) => ticks.map((v) => clock(v, false)),
@@ -87,10 +82,10 @@ export function Chart(props: {
         ...props.series.map((s) => ({
           label: s.label,
           stroke: s.color,
-          // 線の下を、系列の色で薄く塗る
-          fill: alpha(s.color, 0.1),
+          // 線の下は塗らない。半透明の塗りは背景と混ざって彩度が下がり、2 本の系列の塗りが重なる部分は
+          // 濁ったグレーに見えるため。系列の色は、線だけに使う
           dash: s.dash,
-          width: 2,
+          width: LINE_WIDTH,
           points: { show: false },
           value: (_u: uPlot, v: number | null) => (v === null || v === undefined ? "—" : format(v)),
         })),
