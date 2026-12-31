@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" role="img" aria-label="mapex">
+  <title>mapex</title>
+  <!-- ポートセットのマスを模した 3×3 の図形。塗ったマスは使用中、薄いマスは空き。
+       暗い地向けに色を固定した版（README の <picture> 用）。図形と寸法は docs/logo.svg と同じにする。 -->
+  <style>
+    .u { fill: #f2f2f2; }
+    .f { fill: #5c5c5c; }
+  </style>
+  <rect class="u" x="2" y="2" width="8" height="8" rx="1.5"/>
+  <rect class="u" x="12" y="2" width="8" height="8" rx="1.5"/>
+  <rect class="u" x="22" y="2" width="8" height="8" rx="1.5"/>
+  <rect class="u" x="2" y="12" width="8" height="8" rx="1.5"/>
+  <rect class="u" x="12" y="12" width="8" height="8" rx="1.5"/>
+  <rect class="f" x="22" y="12" width="8" height="8" rx="1.5"/>
+  <rect class="u" x="2" y="22" width="8" height="8" rx="1.5"/>
+  <rect class="f" x="12" y="22" width="8" height="8" rx="1.5"/>
+  <rect class="f" x="22" y="22" width="8" height="8" rx="1.5"/>
+</svg>

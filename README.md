@@ -1,3 +1,8 @@
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/logo-dark.svg">
+  <img src="docs/logo-light.svg" alt="mapex" width="96">
+</picture>
+
 # mapex
 
 mapex は、MAP-E 方式の回線で IPv4 通信を行うための Linux ルーター用ソフトウェアです。BIGLOBE の「IPv6 オプション」で動作を確認しています。名前は **MAP-E** と **X**DP に由来します。
