@@ -67,7 +67,7 @@ async fn run(program: &str, args: &[String]) -> Value {
     run_with(program, args, TIMEOUT).await
 }
 
-async fn run_with(program: &str, args: &[String], limit: Duration) -> Value {
+pub(super) async fn run_with(program: &str, args: &[String], limit: Duration) -> Value {
     let started = Instant::now();
     let child = tokio::process::Command::new(program)
         .args(args)

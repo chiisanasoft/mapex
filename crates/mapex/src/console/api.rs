@@ -16,7 +16,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::auth::{self, Auth, LoginError};
-use super::{App, collect, conf, diag};
+use super::{App, collect, conf, diag, selfcheck};
 
 /// 画面のファイル（`web/dist`）。ビルド時に実行ファイルへ埋め込む。
 #[derive(rust_embed::RustEmbed)]
@@ -532,6 +532,67 @@ async fn diag_dns(State(app): AppState, Json(body): Json<DiagBody>) -> Response 
     Json(diag::dns(&name, server).await).into_response()
 }
 
+// ---- システム診断 ----------------------------------------------------------
+
+/// 直近の結果（まだ実行していなければ null）と、実行中かどうか。
+async fn selfcheck_get(State(app): AppState) -> Response {
+    let last = app.selfcheck.last();
+    Json(json!({ "running": app.selfcheck.running(), "result": last.as_deref() })).into_response()
+}
+
+/// システム診断を実行して、結果を返す。画面を閉じても最後まで実行して、結果を残す。
+async fn selfcheck_post(State(app): AppState) -> Response {
+    match tokio::spawn(selfcheck::run(app)).await {
+        Ok(Some(result)) => Json(json!({ "running": false, "result": &*result })).into_response(),
+        Ok(None) => error(
+            StatusCode::TOO_MANY_REQUESTS,
+            "busy",
+            "システム診断を実行中です。終わってから、もう一度実行してください",
+        ),
+        Err(_) => error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "internal",
+            "システム診断を実行できませんでした",
+        ),
+    }
+}
+
+#[derive(Deserialize)]
+struct ReportQuery {
+    format: Option<String>,
+}
+
+/// 直近の結果のダウンロード（テキストか JSON）。
+async fn selfcheck_report(State(app): AppState, Query(q): Query<ReportQuery>) -> Response {
+    let Some(result) = app.selfcheck.last() else {
+        return error(
+            StatusCode::NOT_FOUND,
+            "no_result",
+            "システム診断の結果がありません。先に実行してください",
+        );
+    };
+    let (content_type, disposition, body) = match q.format.as_deref() {
+        Some("json") => (
+            "application/json; charset=utf-8",
+            "attachment; filename=\"mapex-selfcheck.json\"",
+            format!("{result:#}\n"),
+        ),
+        _ => (
+            "text/plain; charset=utf-8",
+            "attachment; filename=\"mapex-selfcheck.txt\"",
+            selfcheck::text_report(&result),
+        ),
+    };
+    (
+        [
+            (header::CONTENT_TYPE, content_type),
+            (header::CONTENT_DISPOSITION, disposition),
+        ],
+        body,
+    )
+        .into_response()
+}
+
 // ---- 画面のファイル --------------------------------------------------------
 
 fn content_type(path: &str) -> &'static str {
@@ -614,6 +675,8 @@ pub(super) fn router(app: Arc<App>) -> Router {
         .route("/api/v1/diagnostics/ping", post(diag_ping))
         .route("/api/v1/diagnostics/traceroute", post(diag_traceroute))
         .route("/api/v1/diagnostics/dns", post(diag_dns))
+        .route("/api/v1/selfcheck", get(selfcheck_get).post(selfcheck_post))
+        .route("/api/v1/selfcheck/report", get(selfcheck_report))
         .merge(super::cfgapi::routes())
         .fallback(fallback)
         .layer(DefaultBodyLimit::max(16 * 1024))

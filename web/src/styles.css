@@ -1038,8 +1038,168 @@ ul.impact li {
   padding: 4px 0;
 }
 
+/* ---- システム診断 ---- */
+.check-counts {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 16px;
+}
+
+/* 3 つの区分の表で、列の幅をそろえる */
+.check-table {
+  table-layout: fixed;
+  min-width: 620px;
+}
+
+.check-table th:nth-child(1) { width: 9.5em; }
+.check-table th:nth-child(2) { width: 28%; }
+.check-table th:nth-child(4) { width: 9.5em; }
+
+.check-table td {
+  overflow-wrap: anywhere;
+}
+
+.check-table td.check-title {
+  font-weight: 600;
+}
+
+/* 開閉のボタンは、行の高さを変えない大きさにする */
+.check-table td.num .btn {
+  padding: 2px 8px;
+  margin: -3px 0;
+  white-space: nowrap;
+}
+
+.check-table tr.check-open td {
+  border-bottom: none;
+}
+
+.check-table tr.check-detail-row td {
+  padding-top: 0;
+  padding-bottom: 14px;
+}
+
+.check-detail {
+  padding: 10px 14px;
+  border-radius: 8px;
+  background: var(--surface-2);
+}
+
+ul.check-reasons {
+  margin: 4px 0 0;
+  padding-left: 1.2em;
+}
+
+ul.check-reasons li {
+  padding: 2px 0;
+  overflow-wrap: anywhere;
+}
+
+/* 理由の先頭の印：色は枠だけに使い、文字は本文の色にする */
+.check-mark {
+  display: inline-block;
+  margin-right: 8px;
+  padding: 0 6px;
+  border: 1px solid var(--border-strong);
+  border-radius: 4px;
+  font-size: 12px;
+  line-height: 18px;
+  white-space: nowrap;
+}
+
+.check-mark.warn { border-color: var(--warn); }
+.check-mark.err { border-color: var(--err); }
+
+/* 概要の画面の、システム診断の要約（1 行） */
+.check-line {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 4px 16px;
+  padding: 9px 14px;
+  margin-bottom: 16px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface);
+  color: var(--text);
+  text-decoration: none;
+}
+
+.check-line .status {
+  white-space: normal;
+}
+
+.check-line-link {
+  color: var(--accent);
+}
+
+.check-line:hover .check-line-link {
+  text-decoration: underline;
+}
+
 @media (max-width: 700px) {
   .form-row {
     grid-template-columns: 1fr;
+  }
+
+  .check-counts {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  /* 幅が狭いときは、表を横に送らず、項目ごとに縦に並べる（1 行目に状態と開閉、続けて項目名と結果） */
+  .check-table {
+    min-width: 0;
+  }
+
+  .check-table thead {
+    display: none;
+  }
+
+  .check-table tbody,
+  .check-table tr.check-detail-row,
+  .check-table tr.check-detail-row td {
+    display: block;
+  }
+
+  .check-table tr {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 2px 10px;
+    padding: 10px 14px;
+    border-bottom: 1px solid var(--border);
+  }
+
+  .check-table tbody tr:last-child,
+  .check-table tr.check-open {
+    border-bottom: none;
+  }
+
+  .check-table td,
+  .check-table tr.check-detail-row td {
+    padding: 0;
+    border-bottom: none;
+  }
+
+  .check-table td:nth-child(2),
+  .check-table td:nth-child(3) {
+    grid-column: 1 / -1;
+  }
+
+  .check-table td:nth-child(4) {
+    grid-column: 2;
+    grid-row: 1;
+  }
+
+  .check-table td.num .btn {
+    margin: -3px 0;
+  }
+
+  .check-table tr.check-detail-row {
+    padding-top: 0;
+  }
+
+  .check-table tr.check-detail-row td:first-child {
+    display: none;
   }
 }

@@ -16,6 +16,7 @@ import { FirewallPage } from "./pages/Firewall";
 import { PortForward } from "./pages/PortForward";
 import { NotifyPage } from "./pages/Notify";
 import { Diagnostics } from "./pages/Diagnostics";
+import { SelfCheckPage } from "./pages/SelfCheck";
 import { SystemPage } from "./pages/System";
 import { Logo } from "./Logo";
 import { initialTheme, saveTheme, type Theme } from "./theme";
@@ -36,6 +37,7 @@ const routes = [
     { path: "notify", label: t.nav.notify },
   ] },
   { group: t.nav.groupTools, items: [
+    { path: "selfcheck", label: t.nav.selfcheck },
     { path: "diagnostics", label: t.nav.diagnostics },
     { path: "system", label: t.nav.system },
   ] },
@@ -57,6 +59,7 @@ function PageBody(props: { path: string; theme: Theme; onExpired: () => void }) 
     case "firewall": return <FirewallPage />;
     case "port-forward": return <PortForward />;
     case "notify": return <NotifyPage />;
+    case "selfcheck": return <SelfCheckPage />;
     case "diagnostics": return <Diagnostics />;
     case "system": return <SystemPage onLoggedOut={props.onExpired} />;
     default: return <Overview theme={props.theme} />;

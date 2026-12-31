@@ -266,7 +266,7 @@ sudo systemd-run --unit=mapex-swap --collect /usr/local/sbin/mapex-swap arm \
 `mapex serve` を動かす unit。HTTPS（自己署名証明書）で、LAN 側のアドレスだけで待ち受ける（既定は TCP 8443）。
 読み取り・診断・ログインと、設定の変更（下の「設定の変更」）。`mapex run` とは別のプロセスで、`mapex run` が止まっていても動く。
 
-- 設定：`[console]`（`enabled`・`listen`・`port`・`hostnames`）。`/etc/mapex/mapex.toml` か `/etc/mapex/console.toml` に書く
+- 設定：`[console]`（`enabled`・`listen`・`port`・`hostnames`。システム診断の疎通の宛先の `check_ipv4`・`check_ipv6`・`check_name`）。`/etc/mapex/mapex.toml` か `/etc/mapex/console.toml` に書く
   （`mapex.toml` を先に探す）。無い、または `enabled = false` なら、unit は起動しない（失敗にもならない。`mapex serve needed` の終了コードで判定）
   - `listen` の既定は、ルーターの LAN 側のアドレス。全アドレス（`0.0.0.0`・`::`）と、WAN 側の IF のアドレスは設定のエラー
   - `hostnames`：アドレス以外の名前で画面を開く場合に書く。待ち受けるアドレスと、ここに書いた名前以外の Host で届いたリクエストは 421 で断る
@@ -337,6 +337,58 @@ sudo systemd-run --unit=mapex-swap --collect /usr/local/sbin/mapex-swap arm \
   どれも現在のパスワードの入力が要る。起動し直しと再起動は、`systemd-run --on-active=2` で決まったコマンドだけを実行する
 - 危険な操作（適用・確定・戻し・復元・パスワードの変更・起動し直し・再起動）は、journald に記録する（操作の種類と送信元。値は書かない）
 
+### システム診断（2027-01-01。Docker の testbed で確認。実機・制限つきの unit の中では未確認）
+
+ルーターが正常に、安全に動いているかを、画面（「ツール」の「システム診断」）から点検する。項目ごとに、状態（正常・注意・異常・確認できない）、
+判断の理由、対処を出す。ping・traceroute・DNS を手で実行する画面は、「通信の診断」に名前を変えた。
+
+- 実行：画面を開くと 1 回実行する。「もう一度実行」で実行し直す。全体の上限は 15 秒（超えた項目は「確認できない」）。同時の実行は 1 つ（実行中の 2 回目は 429）
+- API：`POST /api/v1/selfcheck`（実行して結果を返す）、`GET /api/v1/selfcheck`（直近の結果と、実行中かどうか）、
+  `GET /api/v1/selfcheck/report?format=text|json`（結果のダウンロード）
+- 直近の結果は、管理画面のプロセスのメモリーに持つ（管理画面を起動し直すと消える）。概要の画面に、直近の結果の要約を 1 行で出す
+- 何も変更しない。実行するコマンドは、`systemctl show`・`systemctl list-units --failed`、`ip`、`nft list`、`ss`、`ping`、`chronyc tracking`、`ethtool`、
+  `apt-get -s dist-upgrade`（`-o Debug::NoLocking=true`。変更もロックもしない）、`apt-config dump`、`sshd -T`。引数は、設定ファイルの値だけ（画面からの入力は渡さない）
+- 結果に、契約者固有の値（プレフィックス、CE アドレス、共有 IPv4 アドレス、WAN 側のアドレス）と、秘密の値（パスワードのハッシュ、community）を入れない
+  （結果をダウンロードして人に渡すことがあるため）。nftables の、設計に無い規則を表示するときは、アドレスを伏せる
+- 疎通の宛先：`[console] check_ipv4`・`check_ipv6`・`check_name`（どれも省略できる）。既定は、IPv4 が `[backup] monitor_target`（あれば）か `8.8.8.8`、
+  IPv6 が `2001:4860:4860::8888`、名前が `example.com`
+- NAT の破棄（`lan_drop_full_*`・`lan_drop_race`）の「直近の増加」は、管理画面が 1 秒ごとに読んだ値の履歴（最大 10 分）から求める
+
+判断の基準（項目は、設定に応じて出す。NAT 表・NIC の設定・起動オプションは `mode = "xdp"` のときだけ、予備の回線は `[backup]` が有効なときだけ）
+
+| 区分 | 項目 | 異常 | 注意 | 確認できない |
+|---|---|---|---|---|
+| 動作 | mapex のサービス（unit） | 設定で使う `mapex-net`・`mapex-run`・`mapex-dhcpcd@`・`mapex-dnsmasq` が active でない・導入されていない。失敗した unit に `mapex-*` がある | `mapex-snmpd`・`mapex-dhcpcd-backup@`・`mapex-console`・`chrony` が active でない。自動起動が無効。mapex 以外の unit が失敗している | `systemctl` を実行できない |
+| 動作 | データパス（XDP） | `mode = "xdp"` で `mapex run` が止まっている、IF に XDP が載っていない | XDP が native 以外で載っている。転送を止めている（予備の回線・プレフィックスなし以外の理由）。`fallback` なのに XDP が載っている | IF の状態を読めない |
+| 動作 | プレフィックス | 未取得。MAP の計算のエラー。期限までの残りが 10 分未満 | 残りが 1 時間未満 | — |
+| 動作 | IPv4 の疎通（トンネル越し） | トンネルの IF が無い。ping（2 回）の応答が 0（予備の回線に切り替え中は注意） | 応答が一部だけ | ping を実行できない |
+| 動作 | IPv6 の疎通 | 応答が 0（`[lan_ipv6]` が有効なとき） | 応答が 0（`[lan_ipv6]` が無効なとき）。応答が一部だけ | ping を実行できない |
+| 動作 | 名前解決 | 応答が無い。NOERROR 以外（クエリ先は、DNS の中継が有効ならルーターの LAN 側のアドレス、無効なら `/etc/resolv.conf`） | 応答が空 | クエリ先が無い |
+| 動作 | 時刻の同期 | 同期していない | ずれが 1 秒以上 | `chronyc` を読めない |
+| 動作 | ip rule と nftables のテーブル | `inet mapex_fw` が無い。プレフィックスがあるのに `ip mapex_nat`・ip rule（優先度 1000・32800）が無い | — | `ip`・`nft` を実行できない |
+| 動作 | WAN・LAN のリンク | WAN・LAN のリンク断 | セグメント・予備の回線の IF のリンク断。1 Gbps 未満 | 状態を読めない |
+| 動作 | NAT 表 | 直近に `lan_drop_full_*` が増えた | 直近に `lan_drop_race` が増えた。使い回しの通信が上限の 80% 以上 | `mapex run` の表を読めない |
+| 動作 | NIC の設定（LRO・RSS） | — | `mapex run` と同じ確認（LRO が on、LAN の UDP の RSS がアドレスだけ） | — |
+| 動作 | 予備の回線 | — | 予備の回線に切り替え中。`mapex run` が止まっている（監視しない）。予備の回線が既定の経路を受け取っていない | — |
+| 動作 | 設定の適用の状態 | 適用が中断されたまま。設定ファイルを読み直せない | 確認待ち・適用中 | `mapex config status` を読めない |
+| ホスト | ディスクの空き（`/`・`/var`・`/var/log`・`/boot`） | 空きが 3% 未満 | 空きが 10% 未満。inode の空きが 5% 未満 | 読めない |
+| ホスト | メモリー・負荷（起動からの時間も表示） | 使えるメモリーが 5% 未満。5 分の負荷が CPU の数の 2 倍を超える | 使えるメモリーが 10% 未満。5 分の負荷が CPU の数を超える | 読めない |
+| ホスト | OS の更新 | — | セキュリティの更新が未適用。パッケージの一覧が 7 日より古い | 一覧が無い。`apt-get -s` を実行できない |
+| ホスト | 自動更新 | — | unattended-upgrades が導入されていない・無効。`apt-daily-upgrade.timer` が動いていない。更新の後の自動の再起動が有効 | `apt-config` を実行できない |
+| ホスト | 再起動の要否 | — | `/run/reboot-required` がある | — |
+| ホスト | 起動オプション（IOMMU） | — | IOMMU が有効で、`iommu.passthrough=1`・`intel_iommu=off` などが無い | — |
+| ホスト | 管理画面の証明書 | 期限切れ | 期限まで 30 日未満 | 期限を読めない |
+| セキュリティ | WAN 側から届く待ち受け | `inet mapex_fw` が無い。input の規則が設計と違う（WAN・トンネル・予備の回線の IF の規則が無い、最後に破棄していない、設計に無い許可がある） | 規則は設計どおりで、WAN 側の IF のアドレスで待ち受けるサービスがある（DHCPv6 クライアントなどを除く） | `ss`・`nft` を実行できない |
+| セキュリティ | SSH の設定 | パスワード認証が有効。空のパスワードを許可 | キーボード対話の認証が有効。`PermitRootLogin yes`。WAN 側のアドレスで待ち受け | `sshd -T` を実行できない |
+| セキュリティ | 管理画面の待ち受けとパスワード | 全アドレス・WAN 側のアドレスで待ち受け | 管理用の IF のアドレスで待ち受け。パスワードのファイルが 365 日より古い。以前の置き場所にファイルが残っている | 待ち受けを読めない |
+| セキュリティ | 秘密の値を持つファイルの権限 | パスワード・鍵のファイルを、ほかの利用者が読める。設定ファイルをほかの利用者が書ける | そのほかのファイル・ディレクトリの権限が設計より広い。持ち主が root 以外 | 読めない |
+| セキュリティ | カーネルの設定（sysctl） | `net.ipv4.ip_forward` が 1 でない。`[lan_ipv6]` が有効で `net.ipv6.conf.all.forwarding` が 1 でない | 管理用の IF の `arp_ignore`・`arp_announce`、予備の回線の IF の `disable_ipv6` などが設計と違う | 読めない |
+
+- 「導入時のままの管理者パスワード」は判定できない（既定のパスワードが無く、最初も `mapex serve passwd` で設定するため）。パスワードのファイルの更新日時で判断する
+- `rp_filter` は、mapex が設定しないので、値の表示だけ
+- **未確認**：制限つきの unit（`ProtectSystem=strict` など）の中から、`systemctl`・`chronyc`・`apt-get -s`・`apt-config`・`sshd -T`・`ss -p`・`nft` を実行できること。
+  実行できない項目は「確認できない」になり、理由（コマンドのエラー）が出る。unit の制限は変更していない
+
 ### unit の制限
 
 - root で動かす（BPF マップと nftables を読むため）。画面からの入力を引数に渡すのは、診断（ping・traceroute）だけ
@@ -349,7 +401,7 @@ sudo systemd-run --unit=mapex-swap --collect /usr/local/sbin/mapex-swap arm \
 
 ### 確認の範囲
 
-- testbed：`console-check.sh`（147 項目。Docker、veth だけの構成）。systemd は通していない。設定の変更は、実物の `mapex config` を使い、
+- testbed：`console-check.sh`（166 項目。うちシステム診断は 19。Docker、veth だけの構成）。systemd は通していない。設定の変更は、実物の `mapex config` を使い、
   systemctl・systemd-run を差し替える（`mapex config` の隠し引数 `--test-systemctl`・`--test-systemd-run` を付けて呼ぶスクリプトを、`mapex serve --config-cli` に渡す。`mapex serve` は、`mapex config` へ環境変数を渡さない）。unit の起動・停止は記録するだけ。
   `mapex serve` 自身は、`systemd-run` を使わずに `mapex config` を実行する（testbed 用の引数 `--no-systemd-run`・`--config-state-dir`・`--maint-cmd`）
 - 実機（2026-12-31）：制限つきの unit が systemd で起動し、HTTP/2 でログインして API が応答すること、再起動の後に自動で起動すること

@@ -300,6 +300,12 @@ impl Auth {
     }
 
     /// 読むファイル：新しい置き場所。新しい置き場所に一度も書いていないあいだだけ、以前の置き場所。
+    /// パスワードのファイル（読んでいるもの）と、以前の置き場所にファイルが残っているか。
+    pub fn passwd_files(&self) -> (PathBuf, bool) {
+        let legacy_left = self.legacy_file.as_ref().is_some_and(|p| p.exists());
+        (self.effective_file(), legacy_left)
+    }
+
     fn effective_file(&self) -> PathBuf {
         match &self.legacy_file {
             Some(legacy)

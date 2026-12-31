@@ -9,7 +9,7 @@
 //! 管理画面の側は、`[console]` を取り除いてから既存の読み込み（`config::FileConfig`）に渡す。
 //! unit（`mapex-console.service`）は、両方のファイルを指定している。
 
-use std::net::IpAddr;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
@@ -29,6 +29,9 @@ struct FileConsole {
     listen: Option<Vec<IpAddr>>,
     port: Option<u16>,
     hostnames: Option<Vec<String>>,
+    check_ipv4: Option<Ipv4Addr>,
+    check_ipv6: Option<Ipv6Addr>,
+    check_name: Option<String>,
 }
 
 /// `[console]` の内容。
@@ -40,6 +43,10 @@ pub struct ConsoleConf {
     pub port: u16,
     /// 画面を開くときに使ってよいホスト名（待ち受けるアドレスのほかに許可する名前）
     pub hostnames: Vec<String>,
+    /// システム診断の疎通の確認の宛先（IPv4・IPv6）と、名前解決の確認に使う名前。無ければ既定値
+    pub check_ipv4: Option<Ipv4Addr>,
+    pub check_ipv6: Option<Ipv6Addr>,
+    pub check_name: Option<String>,
     /// `[console]` を読んだファイル（どこにも無ければ None）
     pub source: Option<PathBuf>,
 }
@@ -69,11 +76,22 @@ impl ConsoleConf {
             }
             hostnames.push(name.to_ascii_lowercase());
         }
+        if let Some(name) = &file.check_name
+            && !matches!(
+                super::diag::parse_target(name),
+                Ok(super::diag::Target::Name(_))
+            )
+        {
+            bail!("[console] check_name の {name:?} はホスト名として読めない");
+        }
         Ok(Self {
             enabled: file.enabled.unwrap_or(false),
             listen: file.listen.unwrap_or_default(),
             port,
             hostnames,
+            check_ipv4: file.check_ipv4,
+            check_ipv6: file.check_ipv6,
+            check_name: file.check_name,
             source: Some(source.to_path_buf()),
         })
     }
@@ -84,6 +102,9 @@ impl ConsoleConf {
             listen: Vec::new(),
             port: DEFAULT_PORT,
             hostnames: Vec::new(),
+            check_ipv4: None,
+            check_ipv6: None,
+            check_name: None,
             source: None,
         }
     }

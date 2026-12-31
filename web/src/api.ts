@@ -593,6 +593,33 @@ export interface Logs {
   entries: { time_unix_ms: number | null; unit: string | null; priority: number | null; message: string }[];
 }
 
+export type CheckLevel = "ok" | "warn" | "err" | "unknown";
+
+export interface CheckItem {
+  id: string;
+  title: string;
+  level: CheckLevel;
+  summary: string;
+  reasons: { level: CheckLevel; text: string }[];
+  actions: string[];
+}
+
+export interface CheckResult {
+  version: string;
+  ran_at_unix: number;
+  elapsed_ms: number;
+  timed_out: boolean;
+  limit_secs: number;
+  counts: Record<CheckLevel, number>;
+  groups: { id: string; title: string; items: CheckItem[] }[];
+}
+
+/** システム診断の、直近の結果（まだ実行していなければ null）。 */
+export interface SelfCheck {
+  running: boolean;
+  result: CheckResult | null;
+}
+
 export interface CommandResult {
   ok: boolean;
   error?: "tool_missing" | "spawn_failed";

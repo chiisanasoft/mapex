@@ -26,7 +26,7 @@ pub struct CertFiles {
 }
 
 /// UNIX 時刻の日数から、年・月・日を求める（グレゴリオ暦）。
-fn civil_from_days(days: i64) -> (i32, u8, u8) {
+pub(super) fn civil_from_days(days: i64) -> (i32, u8, u8) {
     let z = days + 719_468;
     let era = z.div_euclid(146_097);
     let doe = z.rem_euclid(146_097);

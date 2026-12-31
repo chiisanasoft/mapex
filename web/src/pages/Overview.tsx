@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { api } from "../api";
-import type { History, NatSummaries, Proto, Rates, Status } from "../api";
+import type { History, NatSummaries, Proto, Rates, SelfCheck, Status } from "../api";
 import { Chart } from "../Chart";
 import { t } from "../ja";
 import { cssVar } from "../theme";
 import { Card, KV, Load, Mono, Page, StatusText, bps, duration, num, stateTone, useApi, useLive } from "../ui";
+import { levelTone, worstLevel } from "./SelfCheck";
 
 const protos: Proto[] = ["tcp", "udp", "icmp"];
 const HISTORY = 300;
@@ -28,6 +29,33 @@ function PortUsage(props: { nat: NatSummaries; reserved: number | null }) {
       ))}
       {props.reserved !== null && <p className="note">{t.overview.portsNote(nat.slots, props.reserved)}</p>}
     </>
+  );
+}
+
+/** システム診断の、直近の結果の要約（1 行）。結果が無ければ出さない。 */
+function SelfCheckLine() {
+  const check = useApi<SelfCheck>("selfcheck", 30000);
+  const r = check.data?.result;
+  if (!r) return null;
+  const secs = Math.max(0, Math.floor(Date.now() / 1000) - r.ran_at_unix);
+  const mins = Math.floor(secs / 60);
+  const ago =
+    mins < 1
+      ? t.selfcheck.agoNow
+      : t.selfcheck.ago(
+          mins < 60
+            ? `${mins} ${t.fmt.minutes}`
+            : mins < 1440
+              ? `${Math.floor(mins / 60)} ${t.fmt.hours}`
+              : `${Math.floor(mins / 1440)} ${t.fmt.days}`,
+        );
+  return (
+    <a className="check-line" href="#/selfcheck">
+      <StatusText tone={levelTone[worstLevel(r)]}>
+        {t.selfcheck.overview(r.counts.err, r.counts.warn, r.counts.unknown, ago)}
+      </StatusText>
+      <span className="check-line-link">{t.selfcheck.overviewLink}</span>
+    </a>
   );
 }
 
@@ -74,6 +102,7 @@ export function Overview(props: { theme: string }) {
 
   return (
     <Page title={t.overview.title}>
+      <SelfCheckLine />
       <Load state={status}>
         {(s) => (
           <div className="grid">

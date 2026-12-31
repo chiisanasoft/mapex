@@ -30,6 +30,11 @@ const CMD_MAX_OUTPUT: u64 = 4 * 1024 * 1024;
 
 /// コマンドを実行して、標準出力を返す。シェルは経由しない。環境変数は PATH と LC_ALL だけにする。
 pub fn cmd(program: &str, args: &[&str]) -> anyhow::Result<String> {
+    cmd_with(program, args, CMD_TIMEOUT)
+}
+
+/// `cmd` と同じ。終わるのを待つ時間を指定する。
+pub fn cmd_with(program: &str, args: &[&str], timeout: Duration) -> anyhow::Result<String> {
     use std::io::Read;
     let mut child = Command::new(program)
         .args(args)
@@ -53,7 +58,7 @@ pub fn cmd(program: &str, args: &[&str]) -> anyhow::Result<String> {
         })
     }
     let (stdout, stderr) = (reader(child.stdout.take()), reader(child.stderr.take()));
-    let deadline = std::time::Instant::now() + CMD_TIMEOUT;
+    let deadline = std::time::Instant::now() + timeout;
     let status = loop {
         match child
             .try_wait()
@@ -64,7 +69,7 @@ pub fn cmd(program: &str, args: &[&str]) -> anyhow::Result<String> {
                 // 起動した子プロセスそのものを止める（pid の使い回しの影響を受けない）
                 let _ = child.kill();
                 let _ = child.wait();
-                bail!("{program} が {} 秒で終わらなかった", CMD_TIMEOUT.as_secs());
+                bail!("{program} が {} 秒で終わらなかった", timeout.as_secs());
             }
             None => std::thread::sleep(Duration::from_millis(5)),
         }
@@ -72,21 +77,28 @@ pub fn cmd(program: &str, args: &[&str]) -> anyhow::Result<String> {
     let stdout = stdout.join().unwrap_or_default();
     let stderr = stderr.join().unwrap_or_default();
     if !status.success() {
+        // エラーの内容は、標準エラー出力の 1 行目。無ければ、標準出力の 1 行目（chronyc など）
         let stderr = String::from_utf8_lossy(&stderr);
-        bail!(
-            "{program} が失敗した（{status}）: {}",
-            stderr.lines().next().unwrap_or("").trim()
-        );
+        let stdout = String::from_utf8_lossy(&stdout);
+        let detail = stderr
+            .lines()
+            .chain(stdout.lines())
+            .map(str::trim)
+            .find(|l| !l.is_empty());
+        match detail {
+            Some(detail) => bail!("{program} が失敗した（{status}）: {detail}"),
+            None => bail!("{program} が失敗した（{status}）"),
+        }
     }
     Ok(String::from_utf8_lossy(&stdout).into_owned())
 }
 
-fn cmd_json(program: &str, args: &[&str]) -> anyhow::Result<Value> {
+pub(super) fn cmd_json(program: &str, args: &[&str]) -> anyhow::Result<Value> {
     serde_json::from_str(&cmd(program, args)?)
         .with_context(|| format!("{program} の出力を JSON として読めない"))
 }
 
-fn read_trim(path: impl AsRef<Path>) -> Option<String> {
+pub(super) fn read_trim(path: impl AsRef<Path>) -> Option<String> {
     std::fs::read_to_string(path)
         .ok()
         .map(|s| s.trim().to_string())
@@ -1031,7 +1043,7 @@ pub fn notify(ctx: &Ctx) -> Value {
     })
 }
 
-fn meminfo() -> (Option<u64>, Option<u64>) {
+pub(super) fn meminfo() -> (Option<u64>, Option<u64>) {
     let text = std::fs::read_to_string("/proc/meminfo").unwrap_or_default();
     let get = |key: &str| {
         text.lines()
@@ -1042,7 +1054,7 @@ fn meminfo() -> (Option<u64>, Option<u64>) {
     (get("MemTotal:"), get("MemAvailable:"))
 }
 
-fn time_sync() -> Value {
+pub(super) fn time_sync() -> Value {
     // chronyc -c tracking：CSV。3 番目が stratum、2 番目が同期先、最後が状態（Normal なら同期済み）
     match cmd("chronyc", &["-c", "tracking"]) {
         Ok(text) => {

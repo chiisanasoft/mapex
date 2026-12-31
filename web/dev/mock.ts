@@ -29,6 +29,77 @@ function natTable(proto: string) {
   return { proto, available: true, forwarding: true, xdp_slots: 224, total_ports: 240, summary: summary(used, proto === "tcp" ? 4 : 0), slots, reserved };
 }
 
+// システム診断の結果（文言は、バックエンドが作るものと同じ形）
+type CheckLevel = "ok" | "warn" | "err" | "unknown";
+const ci = (id: string, title: string, level: CheckLevel, summary: string, reasons: (string | [CheckLevel, string])[], actions: string[] = []) => ({
+  id, title, level, summary, actions,
+  reasons: reasons.map((r) => (typeof r === "string" ? { level: "ok", text: r } : { level: r[0], text: r[1] })),
+});
+const selfcheckResult = (ranAt: number) => {
+  const groups = [
+    { id: "operation", title: "動作", items: [
+      ci("units", "mapex のサービス（unit）", "ok", "設定で使う unit 6 個がすべて active。失敗した unit は 0", [
+        "mapex-net：active（exited）", "mapex-run：active（running）", "mapex-dhcpcd@wan0：active（running）", "mapex-dnsmasq：active（running）",
+        "mapex-console：active（running）", "chrony：active（running）", "失敗した unit（systemctl --failed）：0",
+      ]),
+      ci("datapath", "データパス（XDP）", "ok", "XDP（native）が載り、XDP で転送中", ["設定（[datapath] mode）：xdp", "wan0（WAN）：XDP（native）", "lan0（LAN）：XDP（native）"]),
+      ci("prefix", "プレフィックス（DHCPv6-PD）", "ok", "取得済み。期限まで 3 時間 30 分", ["DHCPv6-PD で取得したプレフィックスを使用中。期限まで 3 時間 30 分（更新のたびに延びる）"]),
+      ci("ipv4", "IPv4 の疎通（トンネル越し）", "ok", "203.0.113.10 から応答あり（2/2、平均 4.2 ms）", ["ルーター自身から 203.0.113.10 へ ping を 2 回送信（MAP-E のトンネル map0 を経由。通常経路に残したポートを使う）"]),
+      ci("ipv6", "IPv6 の疎通", "ok", "2001:db8:ffff::1 から応答あり（2/2、平均 3.8 ms）", ["ルーター自身から 2001:db8:ffff::1 へ ping を 2 回送信（WAN の IF から、RA で受け取った既定の経路を使う）"]),
+      ci("dns", "名前解決", "ok", "example.com を解決できた（12 ms）", ["クエリ先：192.168.1.1（ルーターの DNS の中継。LAN の端末と同じ経路）", "example.com の A レコード：NOERROR、1 件"]),
+      ci("time", "時刻の同期", "ok", "同期済み（ずれ 0.4 ms、stratum 3）", ["chronyc tracking：状態 Normal、stratum 3、ずれ 0.000 秒"]),
+      ci("routing", "ip rule と nftables のテーブル", "ok", "mapex の ip rule と nftables のテーブルは、すべて入っている", [
+        "nftables：inet mapex_fw あり", "nftables：ip mapex_nat あり", "ip rule：優先度 1000（LAN から来た通信をトンネルへ送る）あり", "ip rule：優先度 32800（ルーター自身の通信をトンネルへ送る）あり",
+      ]),
+      ci("link", "WAN・LAN のリンク", "ok", "WAN 10 Gbps・LAN 10 Gbps", ["WAN（wan0）：リンクあり、10 Gbps", "LAN（lan0）：リンクあり、10 Gbps"]),
+      ci("nat", "NAT 表", "ok", "使用中のポート：TCP 61・UDP 38・ICMP 2（各 224 中）。直近の破棄は 0", [
+        "TCP：224 ポート中 61 を使用、使い回しの通信 4 件", "UDP：224 ポート中 38 を使用、使い回しの通信 0 件", "ICMP：224 ポート中 2 を使用、使い回しの通信 0 件",
+        "使い回しの通信の合計：4 件（上限 4096）", "mapex run の起動からの破棄：割り当てできず 0 個（lan_drop_full_*）、やり直しの上限 0 個（lan_drop_race）", "直近 10 分のあいだの破棄の増加：0",
+      ]),
+      ci("nic", "NIC の設定（LRO・RSS）", "ok", "LRO は off、LAN の UDP の RSS は設計どおり（読めない NIC は判定しない）", ["ethtool で、WAN・LAN の IF の LRO と、LAN の IF の UDP の RSS の対象を確認"]),
+      ci("config", "設定の適用の状態", "ok", "確認待ち・中断された適用は無い", ["mapex config status：idle"]),
+    ] },
+    { id: "host", title: "ホスト", items: [
+      ci("disk", "ディスクの空き", "ok", "/ の空き 71%", ["/：空き 78.1 GiB（71%、全体 109.4 GiB）", "/boot：空き 1.6 GiB（84%、全体 1.9 GiB）"]),
+      ci("memory", "メモリー・負荷", "ok", "メモリーの空き 88%、負荷 0.08、起動から 1 日 2 時間", ["メモリー：使える量 6.7 GiB（88%、全体 7.6 GiB）", "負荷（1・5・15 分の平均）：0.05・0.08・0.06（CPU 6 個）", "起動からの時間：1 日 2 時間"]),
+      ci("updates", "OS の更新", "warn", "セキュリティの更新が 3 件、未適用（更新は全部で 11 件）", [
+        ["warn", "セキュリティの更新が 3 件、未適用（更新は全部で 11 件）"], "apt-get -s dist-upgrade（変更はしない）：更新 11 件、うちセキュリティの更新 3 件", "パッケージの一覧の最終更新：6 時間 12 分前",
+      ], ["保守の時間に sudo apt update && sudo apt upgrade を実行する。カーネルの更新の後は、本体の再起動が要る（再起動のあいだ、通信が止まる）。"]),
+      ci("auto_update", "自動更新（unattended-upgrades）", "ok", "セキュリティの更新を、自動で導入する設定", [
+        "unattended-upgrades：導入済み", "APT::Periodic::Update-Package-Lists：1、APT::Periodic::Unattended-Upgrade：1", "apt-daily-upgrade.timer：active", "更新の後の自動の再起動：無効（再起動が必要な更新は、「再起動の要否」に出る）",
+      ]),
+      ci("reboot", "再起動の要否", "ok", "再起動が必要な更新は無い", ["/run/reboot-required の有無で判定"]),
+      ci("boot", "起動オプション（IOMMU）", "ok", "iommu.passthrough=1 で起動している", ["起動オプション（/proc/cmdline）に iommu.passthrough=1 がある（IOMMU の変換が、XDP の転送を遅くしない設定）"]),
+      ci("cert", "管理画面の証明書", "ok", "期限まで 824 日", ["自己署名証明書。期限まで 30 日を切ると、管理画面の次の起動で作り直す"]),
+    ] },
+    { id: "security", title: "セキュリティ", items: [
+      ci("wan_listen", "WAN 側から届く待ち受け（待ち受けと nftables）", "ok", "WAN 側から届くのは、DHCPv6 クライアントと ICMPv6 の一部だけ。全アドレスで待ち受けているサービス 2 件は、nftables が破棄する", [
+        "全アドレスで待ち受けているサービス（WAN 側からは nftables が破棄する）：tcp 22（sshd）、udp 123（chronyd）",
+        "nftables（inet mapex_fw）：WAN の IF から通すのは、ICMPv6 の近隣探索・RA・エラー、DHCPv6 クライアント宛て（UDP 546）、BR からの IPv4-in-IPv6 だけ。残りは破棄する。トンネルから届くルーター自身宛ての通信は、すべて破棄する",
+      ]),
+      ci("ssh", "SSH の設定", "unknown", "sshd -T で、有効な設定を読めない：sshd が 5 秒で終わらなかった", [["unknown", "sshd -T で、有効な設定を読めない：sshd が 5 秒で終わらなかった"]]),
+      ci("console", "管理画面の待ち受けとパスワード", "warn", "以前の置き場所（/etc/mapex/console.passwd）に、パスワードのファイルが残っている", [
+        ["warn", "以前の置き場所（/etc/mapex/console.passwd）に、パスワードのファイルが残っている"], "待ち受け：192.168.1.1（TCP 8443。LAN 側）", "管理者パスワードの最終変更：1 日 2 時間前（argon2id のハッシュで保存。1 年を超えると注意にする）",
+      ], ["画面から管理者パスワードを変更した後に、sudo rm /etc/mapex/console.passwd で消す。"]),
+      ci("files", "秘密の値を持つファイルの権限", "ok", "パスワード・鍵・設定のファイル 7 個の権限は、設計どおり", [
+        "/etc/mapex/console/passwd：600", "/etc/mapex/console/key.pem：600", "/etc/mapex/console/sessions.json：600", "/etc/mapex/console：700", "/etc/mapex/config-state：700", "/etc/mapex/mapex.toml：600", "/etc/mapex/console.toml：644",
+      ]),
+      ci("sysctl", "カーネルの設定（sysctl）", "ok", "mapex が設定する 4 個の値は、設計どおり", [
+        "net.ipv4.ip_forward = 1（設計どおり）", "net.ipv6.conf.all.forwarding = 1（設計どおり）", "net.ipv4.conf.mgmt0.arp_ignore = 1（設計どおり）", "net.ipv4.conf.mgmt0.arp_announce = 2（設計どおり）",
+        "rp_filter（mapex は設定しない。値の表示だけ）：all=2、default=2、wan0=2、lan0=2、map0=2",
+      ]),
+    ] },
+  ];
+  const items = groups.flatMap((g) => g.items);
+  const count = (l: CheckLevel) => items.filter((i) => i.level === l).length;
+  return {
+    version: "0.1.0", ran_at_unix: ranAt, elapsed_ms: 2140, timed_out: false, limit_secs: 15,
+    counts: { ok: count("ok"), warn: count("warn"), err: count("err"), unknown: count("unknown") }, groups,
+  };
+};
+// 直近の結果（開発サーバーの起動時点で、12 分前に実行した結果があることにする）
+let selfcheck = { running: false, result: selfcheckResult(Math.floor(Date.now() / 1000) - 12 * 60) };
+
 const status = {
   state: "xdp",
   datapath: { configured: "xdp", xdp_mode: "native", run_active: true, run_error: null, forwarding: true, tunnel_iface: "map0", tunnel_present: true, wan_spread_cpus: [] },
@@ -251,6 +322,19 @@ export function mockApi(): Plugin {
           return;
         }
         if (path === "nat") return json(200, natTable(url.searchParams.get("proto") ?? "tcp"));
+        if (path === "selfcheck" && req.method === "POST") {
+          if (selfcheck.running) return json(429, { error: "busy", message: "システム診断を実行中です。終わってから、もう一度実行してください" });
+          selfcheck.running = true;
+          return void setTimeout(() => {
+            selfcheck = { running: false, result: selfcheckResult(Math.floor(Date.now() / 1000)) };
+            json(200, selfcheck);
+          }, 1500);
+        }
+        if (path === "selfcheck") return json(200, selfcheck);
+        if (path === "selfcheck/report") {
+          res.setHeader("content-type", url.searchParams.get("format") === "json" ? "application/json" : "text/plain; charset=utf-8");
+          return void res.end(JSON.stringify(selfcheck.result, null, 2));
+        }
         if (path.startsWith("diagnostics/")) {
           if (path.endsWith("dns")) return json(200, { ok: true, server: "192.168.1.1", name: "www.example.com", queries: [{ type: "A", ok: true, rcode: "NOERROR", elapsed_ms: 12, records: [{ name: "www.example.com", type: "A", ttl: 300, value: "203.0.113.10" }] }, { type: "AAAA", ok: true, rcode: "NOERROR", elapsed_ms: 9, records: [] }] });
           return json(200, { ok: true, tool: "ping", exit_code: 0, elapsed_ms: 3021, output: "PING 203.0.113.10 (203.0.113.10) 56(84) bytes of data.\n64 bytes from 203.0.113.10: icmp_seq=1 ttl=57 time=4.21 ms\n" });

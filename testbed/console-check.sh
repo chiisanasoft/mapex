@@ -12,6 +12,8 @@
 #   [4] ログインと読み取りの API：Cookie の属性、各 API の応答、SSE
 #   [5] 変更系の検査と診断：CSRF、宛先の検査、ping・DNS・traceroute、Origin を付けたリクエスト（HTTP/2・HTTP/1.1）、
 #       Host の検査、未実装の操作
+#       システム診断：実行（同時に 1 つ）、区分と項目、testbed で読めない項目が「確認できない」になること、
+#       異常の検出（ip rule、WAN 側のアドレスでの待ち受け）、結果に契約者固有の値と秘密の値が無いこと、ダウンロード
 #   [6] 設定の変更：未認証・CSRF なしの拒否、検査のエラー、保留→差分→適用→確定、適用→時間切れ、元に戻す、
 #       秘密の値が API に出ないこと、復元が保留に入るだけであること、保守（現在のパスワードの確認）、
 #       管理画面の起動し直しの後もログインが続くこと、パスワードの変更でセッションが切れること
@@ -177,7 +179,8 @@ printf '[console]\nenabled = true\nlisten = ["0.0.0.0"]\n' >"$CONSOLE_CONF"
 out=$(M serve needed "${SERVE_ARGS[@]}" 2>&1); check "全アドレス（0.0.0.0）での待ち受けは、設定の誤り（終了コード 255）" 255 $? "$out"
 printf '[console]\nenabled = true\nlisten = ["%s"]\n' "$CE_ADDR" >"$CONSOLE_CONF"
 out=$(M serve needed "${SERVE_ARGS[@]}" 2>&1); check "WAN 側のアドレスでの待ち受けは、設定の誤り（終了コード 255）" 255 $? "$out"
-printf '[console]\nenabled = true\n' >"$CONSOLE_CONF"
+# システム診断の疎通の宛先は、testbed の中の相手にする（既定の宛先は、testbed からは届かない）
+printf '[console]\nenabled = true\ncheck_ipv4 = "%s"\ncheck_ipv6 = "%s"\ncheck_name = "www.example.com"\n' "$INET_HOST_ADDR" "$BR_ADDR" >"$CONSOLE_CONF"
 echo short | M serve passwd --passwd-file "$TMP/passwd" >/dev/null 2>&1
 if [ $? -ne 0 ] && [ ! -e "$TMP/passwd" ]; then ok "短いパスワードは設定できない"; else ng "短いパスワードは設定できない"; fi
 out=$(echo "$PASSWORD" | M serve passwd --passwd-file "$TMP/passwd" 2>&1)
@@ -207,7 +210,7 @@ http "$URL$asset" >/dev/null; check "画面のスクリプト（$asset）を配�
 http -D "$TMP/lic.head" "$URL/licenses/ibm-plex-sans.txt" >"$TMP/lic.txt"
 check "同梱しているフォントのライセンス（SIL OFL 1.1）の全文を、実行ファイルから配る" "200 1 1 1" "$(code) $(grep -ci '^content-type: text/plain' "$TMP/lic.head") $(grep -c 'SIL OPEN FONT LICENSE Version 1.1' "$TMP/lic.txt") $(grep -c '^Copyright .* IBM Corp' "$TMP/lic.txt")" "$(head -c 300 "$TMP/lic.txt")"
 miss=
-for p in status "nat?proto=tcp" clients stats history interfaces map lan firewall notify system system/logs system/backup events; do
+for p in status "nat?proto=tcp" clients stats history interfaces map lan firewall notify system system/logs system/backup events selfcheck selfcheck/report; do
     http "$URL/api/v1/$p" >/dev/null; [ "$(code)" = 401 ] || miss="$miss $p=$(code)"
 done
 check "ログインなしでは、どの API も 401" "" "$miss"
@@ -273,6 +276,53 @@ check "DNS：指定したサーバーにクエリして、答えを表示する"
 out=$(post diagnostics/traceroute "{\"target\":\"$LAN_HOST_ADDR\"}")
 r=$(echo "$out" | jget 'd["ok"] or d["error"]')
 if [ "$r" = True ] || [ "$r" = tool_missing ]; then ok "traceroute：実行する（ツールが無ければ、その旨を返す）：$r"; else ng "traceroute" "$out"; fi
+
+# システム診断。testbed には systemd・sshd・chronyd が無く、apt の一覧も無いので、その項目は「確認できない」になる
+# sclv <項目の id…>：直近に実行した結果（$out）の、項目の状態を並べる
+sclv() { echo "$out" | jget '" ".join({i["id"]: i["level"] for g in d["result"]["groups"] for i in g["items"]}.get(k, "-") for k in "'"$*"'".split())'; }
+check "システム診断：実行する前は、結果が無い" "False None" "$(api selfcheck | jget '"%s %s" % (d["running"], d["result"])')"
+api selfcheck/report >/dev/null; check "システム診断：結果が無いあいだ、ダウンロードは 404" 404 "$(code)"
+http -b "$JAR" -X POST "$URL/api/v1/selfcheck" >/dev/null; check "システム診断：CSRF トークンなしの実行は 403" 403 "$(code)"
+L curl -sk --max-time 30 -b "$JAR" -H "x-csrf-token: $CSRF" -X POST -o "$TMP/sc1" -w '%{http_code}' "$URL/api/v1/selfcheck" >"$TMP/sc1.code" 2>/dev/null &
+scpid=$!
+sleep 0.4
+http -b "$JAR" -H "x-csrf-token: $CSRF" -X POST "$URL/api/v1/selfcheck" >/dev/null; c2=$(code)
+r2=$(api selfcheck | jget 'd["running"]')
+wait "$scpid"
+check "システム診断：同時の実行は 1 つ（実行中の 2 回目は 429）" "200 429 True" "$(cat "$TMP/sc1.code") $c2 $r2"
+out=$(cat "$TMP/sc1")
+check "システム診断：区分は、動作・ホスト・セキュリティ" "operation host security" "$(echo "$out" | jget '" ".join(g["id"] for g in d["result"]["groups"])')" "$(echo "$out" | head -c 400)"
+check "システム診断：どの項目にも、状態・要約・理由がある。件数の合計が項目の数と合う" "True True" "$(echo "$out" | jget '(lambda r, items: "%s %s" % (all(i["level"] in ("ok", "warn", "err", "unknown") and i["title"] and i["summary"] and i["reasons"] for i in items), sum(r["counts"].values()) == len(items) >= 20))(d["result"], [i for g in d["result"]["groups"] for i in g["items"]])')" "$(echo "$out" | head -c 600)"
+check "システム診断：全体の上限（15 秒）の中で終わる" "True False" "$(echo "$out" | jget '"%s %s" % (d["result"]["elapsed_ms"] < 15000, d["result"]["timed_out"])')"
+check "システム診断：testbed で読めない項目（unit・時刻の同期・SSH・OS の更新）は「確認できない」" "unknown unknown unknown unknown" "$(sclv units time ssh updates)" "$out"
+check "システム診断：XDP・プレフィックス・疎通（IPv4・IPv6）・ip rule と nftables・リンク・証明書は「正常」" "ok ok ok ok ok ok ok" "$(sclv datapath prefix ipv4 ipv6 routing link cert)" "$out"
+check "システム診断：WAN 側から届く待ち受けは無い（待ち受けと nftables の規則の両方を見る）" ok "$(sclv wan_listen)" "$out"
+check "システム診断：予備の回線の項目は、設定が無ければ出さない" - "$(sclv backup)"
+leak=
+for v in "$CE_ADDR" "$CE_IPV4" "${CE_PREFIX%/*}" "$PASSWORD" '$argon2'; do echo "$out" | grep -qF -- "$v" && leak="$leak [$v]"; done
+check "システム診断：結果に、契約者固有の値（プレフィックス・CE アドレス・共有 IPv4 アドレス）と秘密の値が無い" "" "$leak"
+ran=$(echo "$out" | jget 'd["result"]["ran_at_unix"]')
+check "システム診断：直近の結果を、読み取りの API で返す" "False $ran" "$(api selfcheck | jget '"%s %s" % (d["running"], d["result"]["ran_at_unix"])')"
+http -b "$JAR" -D "$TMP/sc.head" "$URL/api/v1/selfcheck/report?format=text" >"$TMP/sc.txt"
+check "システム診断：結果のダウンロード（テキスト）" "200 1 1 1" "$(code) $(grep -ci '^content-disposition: attachment' "$TMP/sc.head") $(grep -c '^mapex システム診断の結果' "$TMP/sc.txt") $(grep -c '^■ セキュリティ' "$TMP/sc.txt")" "$(head -c 400 "$TMP/sc.txt")"
+check "システム診断：結果のダウンロード（JSON）" "$ran" "$(api "selfcheck/report?format=json" | jget 'd["ran_at_unix"]')"
+# 異常の検出：LAN 側の ip rule を消し、WAN 側のアドレス（CE アドレス）で待ち受けるサービスを起動する
+ip netns exec "$NS_ROUTER" python3 -c 'import socket, sys, time
+s = socket.socket(socket.AF_INET6, socket.SOCK_STREAM); s.bind((sys.argv[1], 8099)); s.listen(1); time.sleep(60)' "$CE_ADDR" >/dev/null 2>&1 &
+scsrv=$!
+sleep 0.5
+rule=$(R ip rule show | sed -n 's/^1000:[[:space:]]*//p' | head -n 1)
+R ip rule del pref 1000 2>/dev/null
+out=$(post selfcheck '')
+check "システム診断：mapex の ip rule が消えていると「異常」" err "$(sclv routing)" "$out"
+check "システム診断：WAN 側のアドレスで待ち受けるサービスがあると「注意」（nftables が破棄している）。そのアドレスは結果に出さない" "warn 0" "$(sclv wan_listen) $(echo "$out" | grep -cF -- "$CE_ADDR")" "$out"
+kill "$scsrv" 2>/dev/null; wait "$scsrv" 2>/dev/null
+# 消した ip rule を戻す（この確認の mapex run は、net up の状態ファイルの場所を知らないので、入れ直さない）
+# shellcheck disable=SC2086
+R ip rule add pref 1000 $rule
+out=$(post selfcheck '')
+check "システム診断：ip rule を戻すと「正常」に戻る" "ok ok" "$(sclv routing wan_listen)" "$out"
+
 # ブラウザーと同じ形（Origin を付ける）の変更系のリクエスト。HTTP/2 では Host ヘッダーが無く、:authority で届く
 for v in 2 1.1; do
     if [ "$v" = 2 ]; then opt=--http2; else opt=--http1.1; fi
@@ -609,6 +659,8 @@ sleep 2.5
 out=$(api status)
 check "mapex run が止まると、その状態を表示する（残したポートだけで転送）" "reserved_only False" "$(echo "$out" | jget '"%s %s" % (d["state"], d["datapath"]["run_active"])')" "$(echo "$out" | head -c 400)"
 check "mapex run が止まっていると、NAT 表は「取得できない」" False "$(api "nat?proto=tcp" | jget 'd["available"]')"
+out=$(post selfcheck '')
+check "システム診断：mapex run が止まっていると、データパスは「異常」" err "$(sclv datapath)" "$out"
 http -b "$JAR" -X DELETE -H "x-csrf-token: $CSRF" "$URL/api/v1/session" >/dev/null
 api status >/dev/null; check "ログアウトの後は、同じ Cookie で 401" 401 "$(code)"
 last=
@@ -622,4 +674,4 @@ check "止めているあいだは、正しいパスワードでも 429" 429 "$(
 
 echo
 echo "PASS $PASS / FAIL $FAIL"
-testbed_finish "$PASS" "$FAIL" 147
+testbed_finish "$PASS" "$FAIL" 166

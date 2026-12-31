@@ -19,6 +19,7 @@ mod collect;
 mod conf;
 mod diag;
 mod limit;
+mod selfcheck;
 mod tls;
 
 use std::collections::VecDeque;
@@ -120,6 +121,8 @@ pub(crate) struct App {
     pub diag: Semaphore,
     /// argon2 の計算を同時に 1 つにする
     pub login_gate: Semaphore,
+    /// システム診断：同時の実行の制限、直近の結果、破棄のカウンターの履歴
+    pub selfcheck: selfcheck::State,
 }
 
 /// 1 秒前の値（増えた分から、毎秒の数を計算する）。
@@ -194,6 +197,7 @@ fn sample(app: &App, prev: &mut Prev) -> Value {
             .map(|(_, v)| v.iter().sum::<u64>())
             .sum();
         drops = json!({ "nat_full": full, "total": total });
+        app.selfcheck.record_drops(full, b.stat("lan_drop_race"));
     } else {
         prev.have_bpf = false;
     }
@@ -392,6 +396,7 @@ pub async fn main(args: ServeArgs) -> anyhow::Result<()> {
         cfg_read_gate: Semaphore::new(2),
         diag: Semaphore::new(diag::MAX_CONCURRENT),
         login_gate: Semaphore::new(1),
+        selfcheck: selfcheck::State::new(),
     });
     tokio::spawn(sampler(app.clone()));
 
