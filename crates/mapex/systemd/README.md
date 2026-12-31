@@ -337,7 +337,7 @@ sudo systemd-run --unit=mapex-swap --collect /usr/local/sbin/mapex-swap arm \
   どれも現在のパスワードの入力が要る。起動し直しと再起動は、`systemd-run --on-active=2` で決まったコマンドだけを実行する
 - 危険な操作（適用・確定・戻し・復元・パスワードの変更・起動し直し・再起動）は、journald に記録する（操作の種類と送信元。値は書かない）
 
-### システム診断（2027-01-01。Docker の testbed で確認。実機・制限つきの unit の中では未確認）
+### システム診断（2027-01-01。Docker の testbed で確認。実機に導入済みで、制限つきの unit の中から 1 回実行して確認した）
 
 ルーターが正常に、安全に動いているかを、画面（「ツール」の「システム診断」）から点検する。項目ごとに、状態（正常・注意・異常・確認できない）、
 判断の理由、対処を出す。ping・traceroute・DNS を手で実行する画面は、「通信の診断」に名前を変えた。
@@ -354,7 +354,10 @@ sudo systemd-run --unit=mapex-swap --collect /usr/local/sbin/mapex-swap arm \
   IPv6 が `2001:4860:4860::8888`、名前が `example.com`
 - NAT の破棄（`lan_drop_full_*`・`lan_drop_race`）の「直近の増加」は、管理画面が 1 秒ごとに読んだ値の履歴（最大 10 分）から求める
 
-判断の基準（項目は、設定に応じて出す。NAT 表・NIC の設定・起動オプションは `mode = "xdp"` のときだけ、予備の回線は `[backup]` が有効なときだけ）
+項目は全部で 25。次の 4 項目は、設定に応じて出す（出さない項目は、件数にも数えない）：NAT 表・NIC の設定（LRO・RSS）・起動オプション（IOMMU）は
+`mode = "xdp"` のときだけ、予備の回線は `[backup]` が有効なときだけ。`mode = "xdp"` で `[backup]` が無ければ 24 項目、`mode = "fallback"` で `[backup]` が無ければ 21 項目になる。
+
+判断の基準
 
 | 区分 | 項目 | 異常 | 注意 | 確認できない |
 |---|---|---|---|---|
@@ -386,8 +389,10 @@ sudo systemd-run --unit=mapex-swap --collect /usr/local/sbin/mapex-swap arm \
 
 - 「導入時のままの管理者パスワード」は判定できない（既定のパスワードが無く、最初も `mapex serve passwd` で設定するため）。パスワードのファイルの更新日時で判断する
 - `rp_filter` は、mapex が設定しないので、値の表示だけ
-- **未確認**：制限つきの unit（`ProtectSystem=strict` など）の中から、`systemctl`・`chronyc`・`apt-get -s`・`apt-config`・`sshd -T`・`ss -p`・`nft` を実行できること。
-  実行できない項目は「確認できない」になり、理由（コマンドのエラー）が出る。unit の制限は変更していない
+- 実機（2027-01-01。管理画面の API 経由で 1 回実行）：所要 1.0 秒。24 項目（`mode = "xdp"`、`[backup]` なし）のうち、正常 22・注意 2・異常 0・確認できない 0。
+  制限つきの unit（`ProtectSystem=strict` など）の中から、`systemctl`・`chronyc`・`apt-get -s`・`apt-config`・`sshd -T`・`ss -p`・`nft` をすべて実行できた。unit の制限は変更していない
+- コマンドを実行できない項目は「確認できない」になり、理由（コマンドのエラー）が出る
+- 未確認：`mode = "fallback"`・`[backup]` を有効にした設定での実機の結果、異常の検出の実機での動作（testbed では、ip rule の削除・WAN 側のアドレスでの待ち受け・`mapex run` の停止で確認した）
 
 ### unit の制限
 
