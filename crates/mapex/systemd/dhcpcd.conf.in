@@ -1,0 +1,32 @@
+# mapex 用の dhcpcd の設定（/etc/mapex/dhcpcd.conf）。@WAN@ を WAN の IF 名に置き換える。
+# WAN の IF だけを対象にする。管理用の IF（systemd-networkd の管理）と LAN の IF は扱わない。
+allowinterfaces @WAN@
+ipv6only
+# DUID は WAN の IF の MAC アドレスから作る（DUID-LL）
+duid ll
+noipv6rs
+nohook resolv.conf, hostname
+script /etc/mapex/dhcpcd-hook
+
+# reconfigure-accept（オプション 20）を送る（現ルーターは送っていた）。
+# define6 の norequest は、option-request にこのオプションの番号を入れないための指定
+# （指定しないと、option-request にも 20 が入る）
+define6 20 norequest flag reconfigure_accept
+option dhcp6_reconfigure_accept
+
+# vendor-class（オプション 16）を送らない。dhcpcd は既定で送るが、実回線（BIGLOBE、2026-12-27 の試験接続）では、
+# vendor-class 付きの Solicit にサーバーが応答しなかった。外すと、すぐに取得できた
+vendorclassid
+
+# option-request は、dhcpcd の既定（82・83）に、下の DNS サーバー（23）を加えたものになる。
+# 実回線で内容を変えて確認したが、サーバーの応答には関係しなかった（23 を加えた内容では未確認）。
+# 要求を加える場合は「option dhcp6_<名前>」、外す場合は「nooption dhcp6_<名前>」（名前の一覧は dhcpcd -V）
+# DNS サーバー（オプション 23）を要求する。受け取った値は、フックがプレフィックスの状態ファイルに記録する
+# （LAN 側への DNS の通知に使う予定。現在は記録だけ。resolv.conf は変更しない）
+option dhcp6_name_servers
+
+interface @WAN@
+  # RA を受けて IPv6 の既定の経路を入れる
+  ipv6rs
+  # プレフィックスの委任だけを要求する（配下の IF への割り当てはしない）
+  ia_pd 1 -

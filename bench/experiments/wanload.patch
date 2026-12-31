@@ -1,0 +1,288 @@
+diff --git a/crates/mapex-ebpf/src/main.rs b/crates/mapex-ebpf/src/main.rs
+index c1c3481..0d670c2 100644
+--- a/crates/mapex-ebpf/src/main.rs
++++ b/crates/mapex-ebpf/src/main.rs
+@@ -37,6 +37,61 @@ pub fn dummy(_ctx: XdpContext) -> u32 {
+     xdp_action::XDP_PASS
+ }
+ 
++/// 【実験】届いたパケットをすべて破棄する（計測で、端末側の受信処理を除くために使う）。
++#[xdp]
++pub fn sink_drop(_ctx: XdpContext) -> u32 {
++    xdp_action::XDP_DROP
++}
++
++/// 【実験】送信ツールの設定。要素 0 = 送り先の ifindex、要素 1 = 値の数、要素 2 = 書き換える位置（フレームの先頭から）。
++#[map]
++static GEN_CFG: Array<u32> = Array::with_max_entries(3, 0);
++
++/// 【実験】送信ツールが順に使う値（書き換える位置からの 4 バイト。UDP の送信元ポートと宛先ポート）。
++#[map]
++static GEN_PORTS: Array<u32> = Array::with_max_entries(4096, 0);
++
++/// 【実験】送信ツールが送った数（CPU ごと）。
++#[map]
++static GEN_CTR: PerCpuArray<u32> = PerCpuArray::with_max_entries(1, 0);
++
++/// 【実験】計測用の送信ツール。BPF_PROG_TEST_RUN（BPF_F_TEST_XDP_LIVE_FRAMES）で繰り返し実行され、
++/// 渡されたフレームの 4 バイト（UDP の送信元ポートと宛先ポート）を書き換えて、IF から送る。
++/// 書き換える位置は、IPv4 のフレームでは 34、IPv4-in-IPv6 のフレームでは 74。
++#[xdp]
++pub fn wanload_gen(ctx: XdpContext) -> u32 {
++    let mut pkt = XdpPacket::new(&ctx);
++    let (Some(&ifindex), Some(&n), Some(&off)) = (GEN_CFG.get(0), GEN_CFG.get(1), GEN_CFG.get(2))
++    else {
++        return xdp_action::XDP_DROP;
++    };
++    let Some(ctr) = GEN_CTR.get_ptr_mut(0) else {
++        return xdp_action::XDP_DROP;
++    };
++    if n == 0 || n > 4096 {
++        return xdp_action::XDP_DROP;
++    }
++    let c = unsafe {
++        *ctr = (*ctr).wrapping_add(1);
++        *ctr
++    };
++    let cpu = unsafe { aya_ebpf::helpers::bpf_get_smp_processor_id() };
++    let Some(&port) = GEN_PORTS.get(c.wrapping_add(cpu * 37) % n) else {
++        return xdp_action::XDP_DROP;
++    };
++    // 位置は 2 通りだけ（検証器が範囲を確認できるように、定数で分ける）
++    let b = if off == 34 {
++        pkt.bytes_mut::<4>(34)
++    } else {
++        pkt.bytes_mut::<4>(74)
++    };
++    let Some(b) = b else {
++        return xdp_action::XDP_DROP;
++    };
++    *b = port.to_be_bytes();
++    unsafe { bpf_redirect(ifindex, 0) as u32 }
++}
++
+ /// データプレーンの設定（要素は 1 つ）。制御プレーンが書き込む。
+ #[map]
+ static CONFIG: Array<DpConfig> = Array::with_max_entries(1, 0);
+diff --git a/crates/mapex/src/main.rs b/crates/mapex/src/main.rs
+index af7c350..2a9c97e 100644
+--- a/crates/mapex/src/main.rs
++++ b/crates/mapex/src/main.rs
+@@ -91,6 +91,33 @@ enum Command {
+         /// XDP の動作モード
+         #[arg(short, long, value_enum, default_value_t = Mode::Native)]
+         mode: Mode,
++        /// 【実験】届いたパケットをすべて破棄する（XDP_DROP）
++        #[arg(long)]
++        drop: bool,
++    },
++    /// 【実験】計測用：フレーム（IPv4、または IPv4-in-IPv6。UDP）を、UDP のポートを変えながら IF から送る
++    Wanload {
++        /// 送る IF 名（XDP プログラムが載っていること）
++        #[arg(long)]
++        iface: String,
++        /// 送るフレーム（Ethernet ヘッダーから。16 進）
++        #[arg(long)]
++        frame_hex: String,
++        /// UDP のポートの組（1 行に 1 個。値は 送信元ポート × 65536 + 宛先ポート）のファイル
++        #[arg(long)]
++        ports: String,
++        /// ポートを書き換える位置（フレームの先頭から）。IPv4 のフレームは 34、IPv4-in-IPv6 は 74
++        #[arg(long, default_value_t = 74)]
++        offset: u32,
++        /// 送る秒数
++        #[arg(long)]
++        seconds: u64,
++        /// 送信に使う CPU（カンマ区切り。1 個につき 1 スレッド）
++        #[arg(long, value_delimiter = ',')]
++        cpus: Vec<usize>,
++        /// 1 スレッドあたりの送信数の上限（パケット/秒）。0 は上限なし
++        #[arg(long, default_value_t = 0)]
++        rate: u64,
+     },
+     /// 通常経路（ip6tnl + nftables）と、ルーター自身宛ての通信の制限を設定する・元に戻す
+     #[command(subcommand)]
+@@ -239,6 +266,151 @@ fn raise_memlock() {
+     unsafe { libc::setrlimit(libc::RLIMIT_MEMLOCK, &rlim) };
+ }
+ 
++/// 【実験】BPF_PROG_TEST_RUN の引数（linux/bpf.h の union bpf_attr の test）。
++#[repr(C)]
++#[derive(Default)]
++struct TestRunAttr {
++    prog_fd: u32,
++    retval: u32,
++    data_size_in: u32,
++    data_size_out: u32,
++    data_in: u64,
++    data_out: u64,
++    repeat: u32,
++    duration: u32,
++    ctx_size_in: u32,
++    ctx_size_out: u32,
++    ctx_in: u64,
++    ctx_out: u64,
++    flags: u32,
++    cpu: u32,
++    batch_size: u32,
++}
++
++/// 【実験】計測用の送信ツール。wanload_gen を BPF_F_TEST_XDP_LIVE_FRAMES で繰り返し実行する。
++fn wanload(
++    iface: &str,
++    frame_hex: &str,
++    ports: &str,
++    seconds: u64,
++    cpus: &[usize],
++    rate: u64,
++    offset: u32,
++) -> anyhow::Result<()> {
++    use std::os::fd::{AsFd, AsRawFd};
++    const BPF_PROG_TEST_RUN: libc::c_long = 10;
++    const BPF_F_TEST_XDP_LIVE_FRAMES: u32 = 2;
++    const REPEAT: u32 = 16384;
++    let frame: Vec<u8> = (0..frame_hex.len() / 2)
++        .map(|i| u8::from_str_radix(&frame_hex[2 * i..2 * i + 2], 16))
++        .collect::<Result<_, _>>()
++        .context("--frame-hex が 16 進でない")?;
++    let port_list: Vec<u32> = std::fs::read_to_string(ports)?
++        .split_whitespace()
++        .map(str::parse)
++        .collect::<Result<_, _>>()?;
++    if port_list.is_empty() || port_list.len() > 4096 || cpus.is_empty() {
++        bail!("ポートは 1〜4096 個、CPU は 1 個以上");
++    }
++    if offset != 34 && offset != 74 {
++        bail!("--offset は 34（IPv4）か 74（IPv4-in-IPv6）");
++    }
++    if frame.len() < offset as usize + 4 {
++        bail!("フレームが短い（書き換える位置まで無い）");
++    }
++    raise_memlock();
++    let mut ebpf = aya::EbpfLoader::new()
++        .map_max_entries(
++            WAN_CPUS_MAP,
++            aya::util::nr_cpus().map_err(|(_, e)| e)? as u32,
++        )
++        .load(ebpf_loader_bytes())?;
++    let mut cfg: Array<_, u32> = ebpf
++        .map_mut("GEN_CFG")
++        .context("GEN_CFG が無い")?
++        .try_into()?;
++    cfg.set(0, ifindex(iface)?, 0)?;
++    cfg.set(1, port_list.len() as u32, 0)?;
++    cfg.set(2, offset, 0)?;
++    let mut table: Array<_, u32> = ebpf
++        .map_mut("GEN_PORTS")
++        .context("GEN_PORTS が無い")?
++        .try_into()?;
++    for (i, p) in port_list.iter().enumerate() {
++        table.set(i as u32, *p, 0)?;
++    }
++    let fd = load(&mut ebpf, "wanload_gen")?.fd()?.as_fd().as_raw_fd();
++    let start = std::time::Instant::now();
++    let total = std::time::Duration::from_secs(seconds);
++    let handles: Vec<_> = cpus
++        .iter()
++        .map(|&cpu| {
++            let frame = frame.clone();
++            std::thread::spawn(move || -> anyhow::Result<u64> {
++                unsafe {
++                    let mut set: libc::cpu_set_t = std::mem::zeroed();
++                    libc::CPU_SET(cpu, &mut set);
++                    libc::sched_setaffinity(0, std::mem::size_of::<libc::cpu_set_t>(), &set);
++                }
++                let mut sent = 0u64;
++                let repeat = if rate > 0 {
++                    (rate / 100).clamp(1, REPEAT as u64) as u32
++                } else {
++                    REPEAT
++                };
++                while start.elapsed() < total {
++                    let mut attr = TestRunAttr {
++                        prog_fd: fd as u32,
++                        data_size_in: frame.len() as u32,
++                        data_in: frame.as_ptr() as u64,
++                        repeat,
++                        flags: BPF_F_TEST_XDP_LIVE_FRAMES,
++                        batch_size: 64,
++                        ..Default::default()
++                    };
++                    let r = unsafe {
++                        libc::syscall(
++                            libc::SYS_bpf,
++                            BPF_PROG_TEST_RUN,
++                            &mut attr as *mut TestRunAttr,
++                            std::mem::size_of::<TestRunAttr>(),
++                        )
++                    };
++                    if r < 0 {
++                        let e = std::io::Error::last_os_error();
++                        if e.kind() == std::io::ErrorKind::Interrupted {
++                            continue;
++                        }
++                        return Err(e).context("BPF_PROG_TEST_RUN に失敗した");
++                    }
++                    sent += repeat as u64;
++                    if rate > 0 {
++                        // 上限あり：ここまでに送ってよい数を超えていたら待つ
++                        let due = std::time::Duration::from_nanos(sent * 1_000_000_000 / rate);
++                        if let Some(wait) = due.checked_sub(start.elapsed()) {
++                            std::thread::sleep(wait);
++                        }
++                    }
++                }
++                Ok(sent)
++            })
++        })
++        .collect();
++    let mut sum = 0;
++    for h in handles {
++        sum += h
++            .join()
++            .map_err(|_| anyhow::anyhow!("スレッドが異常終了した"))??;
++    }
++    println!(
++        "sent={sum} pps={} frame={} threads={}",
++        sum / seconds.max(1),
++        frame.len(),
++        cpus.len()
++    );
++    Ok(())
++}
++
+ fn load<'a>(ebpf: &'a mut aya::Ebpf, name: &str) -> anyhow::Result<&'a mut Xdp> {
+     let program: &mut Xdp = ebpf
+         .program_mut(name)
+@@ -932,7 +1104,16 @@ async fn main() -> anyhow::Result<()> {
+                 }
+             }
+         }
+-        Command::Dummy { iface, mode } => {
++        Command::Wanload {
++            iface,
++            frame_hex,
++            ports,
++            seconds,
++            cpus,
++            rate,
++            offset,
++        } => wanload(&iface, &frame_hex, &ports, seconds, &cpus, rate, offset)?,
++        Command::Dummy { iface, mode, drop } => {
+             raise_memlock();
+             // オブジェクト全体を読み込むので、cpumap の大きさを CPU の数に合わせる（run と同じ理由）
+             let mut ebpf = aya::EbpfLoader::new()
+@@ -941,7 +1122,12 @@ async fn main() -> anyhow::Result<()> {
+                     aya::util::nr_cpus().map_err(|(_, e)| e)? as u32,
+                 )
+                 .load(ebpf_loader_bytes())?;
+-            attach(&mut ebpf, "dummy", &iface, mode)?;
++            attach(
++                &mut ebpf,
++                if drop { "sink_drop" } else { "dummy" },
++                &iface,
++                mode,
++            )?;
+             println!("dummy を {iface} に載せました（{mode:?}）。Ctrl-C で外します");
+             wait_for_signal().await?;
+         }

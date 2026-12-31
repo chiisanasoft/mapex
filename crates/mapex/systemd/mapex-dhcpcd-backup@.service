@@ -1,0 +1,21 @@
+# 予備の回線（設定の [backup]）の IF の DHCP クライアント（dhcpcd。IPv4 だけ）。
+# インスタンス名が予備の回線の IF 名（例：mapex-dhcpcd-backup@enp2s0f1.service）。
+# 取得・更新・失効のたびに、フック（/etc/mapex/dhcpcd-backup-hook）が mapex backup hook を実行する。
+# 監視と切り替えは mapex-run.service が行う。[backup] を使わない場合は、この unit を有効にしない。
+[Unit]
+Description=mapex: DHCP client on the backup line %I (dhcpcd)
+Requires=mapex-net.service
+After=mapex-net.service
+PartOf=mapex-net.service
+BindsTo=sys-subsystem-net-devices-%i.device
+After=sys-subsystem-net-devices-%i.device
+
+[Service]
+Type=simple
+ExecStart=/usr/sbin/dhcpcd -B -f /etc/mapex/dhcpcd-backup.conf %I
+Restart=always
+RestartSec=10
+TimeoutStopSec=20
+
+[Install]
+WantedBy=multi-user.target

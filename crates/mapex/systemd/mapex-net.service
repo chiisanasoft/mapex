@@ -1,0 +1,36 @@
+# 通常経路（ip6tnl＋nftables）、ルーター自身宛ての通信の制限、NIC の設定。
+# 起動で mapex net up、停止で mapex net down（起動の前の状態に戻す）。
+# mapex-run.service と mapex-dhcpcd@.service は、この unit が起動している間だけ動く。
+[Unit]
+Description=mapex: kernel path and firewall (mapex net up/down)
+# 管理用の IF の設定（systemd-networkd）には依存しない
+After=network-pre.target
+Wants=network-pre.target
+ConditionPathExists=/etc/mapex/mapex.toml
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+# /run/mapex（権限 700）。状態ファイル（net.state、prefix）を置く。この unit の停止で消える
+RuntimeDirectory=mapex
+RuntimeDirectoryMode=0700
+# 設定の適用（mapex config apply）が確認待ちのまま再起動された場合は、元の設定へ戻してから始める。
+# 確認待ちでなければ、何もしない。失敗しても、起動は続ける
+ExecStartPre=-/usr/local/bin/mapex config recover
+ExecStart=/usr/local/bin/mapex net up --config /etc/mapex/mapex.toml --state /run/mapex/net.state
+# net up が途中で失敗した場合は、net up 自身がそこまでの変更を元に戻す。
+# 起動の途中で止められた場合（SIGTERM）も、net up が手順の区切りで元に戻してから終わる
+ExecStop=/usr/local/bin/mapex net down --state /run/mapex/net.state
+# 起動の失敗・中断・強制終了の後に、状態ファイルが残っていれば元に戻す（/run/mapex が消される前に実行される。
+# 状態ファイルが無ければ何もしない）。残したままにすると、設定が残り、次の net up が失敗する
+ExecStopPost=/usr/local/bin/mapex net down --state /run/mapex/net.state
+# 止めるときのシグナルは、net up・net down の本体にだけ送る（実行中の ip・nft などを途中で止めない）
+KillMode=mixed
+# 起動の直後で NIC の IF がまだ無い場合は、net up が現れるのを待つ（既定 30 秒。TimeoutStartSec の内側）。
+# 失敗しても、自動では起動し直さない（Restart= は付けない）。net up の失敗は設定や環境の誤りで、繰り返しても直らない。
+# やり直しのたびに設定の適用と取り消しを繰り返し、その途中で止めると設定が残ることがあった
+TimeoutStartSec=60
+TimeoutStopSec=60
+
+[Install]
+WantedBy=multi-user.target

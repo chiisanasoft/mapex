@@ -1,0 +1,55 @@
+# 管理画面（mapex console）。mapex serve が、HTTPS（自己署名証明書）で LAN 側のアドレスだけで待ち受ける。
+# 設定の [console] が有効でなければ、起動しない（失敗にもならない）。
+# [console] は、/etc/mapex/mapex.toml か /etc/mapex/console.toml に書く（mapex.toml を先に探す。mapex run・net up は [console] を読み飛ばす）。
+# 管理者パスワードは、起動の前に設定する：sudo mapex serve passwd（/etc/mapex/console/passwd、権限 600。
+# 以前の置き場所 /etc/mapex/console.passwd は、新しい置き場所に無いときだけ読む）。
+# 未設定でも起動はするが、ログインできない。
+# mapex run とは別のプロセスで、mapex run が止まっていても動く（その状態を表示する）。
+# 設定の変更：管理画面は設定ファイルを書かない。検査・差分は mapex config（validate・diff）をそのまま実行し、
+# 適用・確定・戻しと保守（mapex run の起動し直し、本体の再起動）は、systemd-run で一時的な unit として実行する
+# （この unit の制限の外で動く）。保留中の設定・セッションの保存・パスワードは /etc/mapex/console に置く。
+[Unit]
+Description=mapex: management console (HTTPS, LAN side only)
+# 待ち受けるアドレス（LAN の IF のアドレス）は mapex-net が付ける
+Requires=mapex-net.service
+After=mapex-net.service
+PartOf=mapex-net.service
+
+[Service]
+Type=simple
+# 終了コード 1 は「動かさない設定」（unit は起動せず、失敗にもならない）。255 は設定の誤り（失敗）
+ExecCondition=/usr/local/bin/mapex serve needed --config /etc/mapex/mapex.toml --console-config /etc/mapex/console.toml
+# BPF マップと nftables を読むので、root で動かす。証明書と鍵は、初回の起動で /etc/mapex/console/ に生成する
+# （ディレクトリは先に作っておく。下の ReadWritePaths）
+ExecStart=/usr/local/bin/mapex serve --config /etc/mapex/mapex.toml --console-config /etc/mapex/console.toml
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=10
+# 画面からの入力が渡る先：
+# - 診断（ping・traceroute）の引数
+# - 設定の変更：値は保留のファイル（/etc/mapex/console/pending.toml）に書き、`mapex config`（検査・差分・適用）へ
+#   ファイルのパスで渡す。適用・確定・戻しは systemd-run の一時的な unit で実行する（この unit の制限の外で動く）
+# - 保守（mapex run の起動し直し、本体の再起動）：決まったコマンドだけを systemd-run で実行する（画面の入力は渡らない）
+# この unit が書き込める場所は、/etc/mapex/console だけにする（証明書、パスワードのハッシュ、セッション、保留の設定）。
+# このディレクトリは、導入の手順で先に作る（無いと、unit が起動に失敗する）：install -d -m 700 /etc/mapex/console
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=/etc/mapex/console
+ProtectHome=yes
+PrivateTmp=yes
+# 次の制限は、BPF マップの読み取り（bpf(2)）、nft・ip（netlink）、ping（raw ソケット）、journalctl・systemctl の
+# 読み取りを妨げない範囲。capability の絞り込みは、実機での確認が要るので入れていない
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictSUIDSGID=yes
+RestrictRealtime=yes
+LockPersonality=yes
+SystemCallArchitectures=native
+# 同時の接続の数は mapex serve が 64 に制限する。子プロセス（診断・状態の読み取り）の分を含めても足りる値
+LimitNOFILE=1024
+
+[Install]
+WantedBy=multi-user.target

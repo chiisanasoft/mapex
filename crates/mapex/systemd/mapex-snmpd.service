@@ -1,0 +1,28 @@
+# SNMP（v2c、読み取り専用）。snmpd（Ubuntu の snmpd）を、mapex が生成した設定だけで動かす。
+# ディストリビューションの /etc/snmp/snmpd.conf と snmpd.service は使わない（-C -c で、読む設定を生成したファイルだけにする。
+# 既定の設定にある community public は効かない）。既定の snmpd.service は、停止して無効にしておく（UDP 161 の待ち受けは
+# アドレスが違えば重ならないが、使わないサービスを動かさないため）。
+# 設定の [snmp] が有効でなければ、起動しない（失敗にもならない）。
+[Unit]
+Description=mapex: SNMP agent (snmpd, v2c read-only, generated config only)
+# 待ち受けるアドレス（LAN の IF のアドレス）は mapex-net が付ける
+Requires=mapex-net.service
+After=mapex-net.service
+PartOf=mapex-net.service
+
+[Service]
+Type=simple
+# 生成した設定（権限 600。community を含む）を置く。snmpd は、権限を落とす前に読む
+RuntimeDirectory=mapex-snmpd
+RuntimeDirectoryMode=0755
+# 終了コード 1 は「動かさない設定」（unit は起動せず、失敗にもならない）。255 は設定の誤り（失敗）
+ExecCondition=/usr/local/bin/mapex svc needed snmpd --config /etc/mapex/mapex.toml
+ExecStartPre=/usr/local/bin/mapex svc gen snmpd --config /etc/mapex/mapex.toml
+# -C -c：既定の設定ファイルを読まず、指定したファイルだけを読む。ほかの引数は、パッケージの snmpd.service と同じ
+ExecStart=/usr/sbin/snmpd -f -LOw -C -c /run/mapex-snmpd/snmpd.conf -u Debian-snmp -g Debian-snmp -I -smux,mteTrigger,mteTriggerConf
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=10
+
+[Install]
+WantedBy=multi-user.target

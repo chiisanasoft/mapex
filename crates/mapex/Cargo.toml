@@ -1,0 +1,47 @@
+[package]
+name = "mapex"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+description = "mapex: a MAP-E router with an XDP data plane (control plane CLI and daemon)"
+
+[dependencies]
+anyhow = { workspace = true, default-features = true }
+aya = { workspace = true }
+clap = { workspace = true, features = ["derive"] }
+libc = { workspace = true }
+mapex-common = { path = "../mapex-common", features = ["user"] }
+mapex-core = { path = "../mapex-core" }
+serde = { workspace = true }
+# display：管理画面が、秘密の値を伏せた設定を書き出すのに使う
+toml = { workspace = true, features = ["display"] }
+# net・process・sync・io-util は、管理画面（mapex serve）が使う
+tokio = { workspace = true, features = ["macros", "rt", "signal", "time", "net", "process", "sync", "io-util"] }
+
+# ---- 管理画面（mapex serve。src/console/）だけが使う依存 ----
+axum = { version = "0.8", default-features = false, features = ["http1", "json", "query", "tokio"] }
+axum-server = { version = "0.7", default-features = false, features = ["tls-rustls-no-provider"] }
+# 管理画面：設定ファイルの、コメントを残した書き換え（toml が使っている版と同じ）
+toml_edit = "0.22"
+# 管理画面：ヘッダーの読み取りのタイムアウトに使うタイマー
+hyper-util = { version = "0.1", default-features = false, features = ["tokio"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }
+rcgen = { version = "0.13", default-features = false, features = ["ring", "pem"] }
+ring = "0.17"
+argon2 = { version = "0.5", features = ["std"] }
+rand_core = { version = "0.6", features = ["getrandom"] }
+rust-embed = { version = "8", features = ["debug-embed"] }
+serde_json = "1"
+futures-util = { version = "0.3", default-features = false, features = ["std"] }
+
+[build-dependencies]
+anyhow = { workspace = true }
+aya-build = { workspace = true }
+cargo_metadata = { workspace = true }
+# build.rs が cargo を呼び出して bpf ターゲット向けにビルドする。
+# 依存として書いておくのは、変更時に再ビルドさせるため（aya-template と同じ）。
+mapex-ebpf = { path = "../mapex-ebpf" }
+
+[[bin]]
+name = "mapex"
+path = "src/main.rs"

@@ -1,0 +1,12 @@
+date: 2026-12-26T18:18Z
+commit: 49084f0
+kernel: 6.8.0-163-generic
+cmdline: ro intel_iommu=off
+iommu: off
+cpu: Intel(R) Core(TM) i5-8500 CPU @ 3.00GHz x 6
+governor-host: powersave
+nic-driver: ixgbe
+nic-firmware: 0x80000528, 1.1450.0
+link: 10000Mb/s
+ring: RX:512 TX:512 
+method: 実機 1 台、X540 の 2 ポートを直結。送信ツールは同じ実機で動く（bench/fwd/README.md）

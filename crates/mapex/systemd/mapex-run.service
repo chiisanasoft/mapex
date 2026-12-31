@@ -1,0 +1,27 @@
+# XDP のデータプレーン（mapex run）。
+# 止まっている間は、通常経路（mapex-net.service が設定したもの。残したポートだけ）で通信が続く。
+# 起動と停止のたびに XDP を載せる・外すので、ixgbe では WAN と LAN のリンクが落ちる。
+[Unit]
+Description=mapex: XDP data plane (mapex run)
+Requires=mapex-net.service
+After=mapex-net.service
+PartOf=mapex-net.service
+# 異常終了が続く場合は、再起動をやめる（再起動のたびにリンクが落ちるため）。通常経路で通信は続く
+StartLimitIntervalSec=600
+StartLimitBurst=3
+
+[Service]
+# XDP を載せ終えた時点で起動の完了を通知する（mapex-dhcpcd@.service はその後に起動する）
+Type=notify
+ExecStart=/usr/local/bin/mapex run --config /etc/mapex/mapex.toml --net-state /run/mapex/net.state
+# 設定の読み直し（ポート開放だけ。XDP は載せたままで、リンクは落ちない）。mapex config apply が使う
+ExecReload=/bin/kill -HUP $MAINPID
+Restart=on-failure
+RestartSec=30
+TimeoutStartSec=60
+TimeoutStopSec=30
+# BPF のマップのためのメモリの上限
+LimitMEMLOCK=infinity
+
+[Install]
+WantedBy=multi-user.target

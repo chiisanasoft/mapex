@@ -1,0 +1,25 @@
+# プレフィックスの取得（DHCPv6-PD）。WAN の IF だけを対象にした dhcpcd。
+# インスタンス名が WAN の IF 名（例：mapex-dhcpcd@enp1s0f0.service）。
+# 取得・更新・失効のたびに、フック（/etc/mapex/dhcpcd-hook）が mapex prefix hook を実行する。
+# 設定ファイルの [map] prefix でプレフィックスを固定している場合は、この unit を有効にしない。
+[Unit]
+Description=mapex: DHCPv6-PD client on %I (dhcpcd)
+Requires=mapex-net.service
+After=mapex-net.service
+PartOf=mapex-net.service
+# mapex-run.service を起動する場合は、XDP を載せ終えてから（載せるときのリンク断の後で）始める。
+# mapex-run.service が無い・失敗した場合も、この unit は起動する（順序だけの指定）
+After=mapex-run.service
+BindsTo=sys-subsystem-net-devices-%i.device
+After=sys-subsystem-net-devices-%i.device
+
+[Service]
+Type=simple
+# -B：フォアグラウンドで動かす。IF 名を引数で指定し、設定ファイルの allowinterfaces と合わせて WAN の IF だけを扱う
+ExecStart=/usr/sbin/dhcpcd -B -f /etc/mapex/dhcpcd.conf %I
+Restart=always
+RestartSec=10
+TimeoutStopSec=20
+
+[Install]
+WantedBy=multi-user.target

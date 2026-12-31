@@ -1,0 +1,32 @@
+# LAN 側のサービス：DHCP（IPv4）、DNS の中継、RA。dnsmasq（Ubuntu の dnsmasq-base）を、mapex が生成した設定で動かす。
+# ディストリビューションの dnsmasq.service は使わない（dnsmasq-base には含まれない）。
+# 設定の [dhcp]・[dns]・[lan_ipv6] ra のどれも有効でなければ、起動しない（失敗にもならない）。
+[Unit]
+Description=mapex: LAN services (dnsmasq: DHCP, DNS forwarding, RA)
+# LAN の IF のアドレスは mapex-net が付ける
+Requires=mapex-net.service
+After=mapex-net.service
+PartOf=mapex-net.service
+# 起動の順序だけ（依存ではない）：mapex-run が XDP を載せるときに LAN のリンクが数秒落ちるので、その後に起動する。
+# mapex-run を使わない構成（mode = "fallback"）や、mapex-run が起動に失敗した場合でも、dnsmasq は起動する
+After=mapex-run.service
+
+[Service]
+Type=simple
+# 設定・DNS の上流の一覧・PID を置く。dnsmasq は起動後に権限を落とすので、/run/mapex（権限 700）とは別にする
+RuntimeDirectory=mapex-dnsmasq
+RuntimeDirectoryMode=0755
+# DHCP のリースのファイル（/var/lib/mapex/dnsmasq.leases）
+StateDirectory=mapex
+# 終了コード 1 は「動かさない設定」（unit は起動せず、失敗にもならない）。255 は設定の誤り（失敗）
+ExecCondition=/usr/local/bin/mapex svc needed dnsmasq --config /etc/mapex/mapex.toml
+ExecStartPre=/usr/local/bin/mapex svc gen dnsmasq --config /etc/mapex/mapex.toml
+ExecStart=/usr/sbin/dnsmasq -k --conf-file=/run/mapex-dnsmasq/dnsmasq.conf
+# DNS の上流の一覧の読み直し（プレフィックスのフックは、PID のファイルを見て直接 SIGHUP を送る）
+ExecReload=/bin/kill -HUP $MAINPID
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=10
+
+[Install]
+WantedBy=multi-user.target

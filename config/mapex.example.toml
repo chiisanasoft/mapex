@@ -1,0 +1,247 @@
+# mapex の設定ファイル（例）。[interfaces] は実機の値、それ以外は仮設定。
+# `mapex run --config <path>`・`mapex net up --config <path>`・`mapex net plan --config <path>` がこの形式を読む。
+# 優先順位は、CLI の引数 → 設定ファイル → 既定値。知らないセクション・キーはエラーになる（[notify] は読み飛ばす）。
+# 実機で使うファイルは /etc/mapex/mapex.toml（リポジトリの外）に置く。手順は docs/deploy.md を参照。
+
+[interfaces]
+# 論理名 = 物理 IF 名。実機（HP ProDesk 400 G5 SFF）で確認した値（2026-12-25）。
+# testbed（netns）では veth に論理名をそのまま付けている（wan0 = "wan0" など）。
+wan0 = "enp1s0f0"    # WAN（ONU 側）。X540-AT2 ポート 1
+lan0 = "enp1s0f1"    # LAN（10G スイッチ向け）。X540-AT2 ポート 2
+mgmt0 = "enp3s0"     # 管理用。オンボード（r8169）。XDP は載せない
+# TODO(HW): PCIe x1 の拡張カードで増設する 1G の 2 ポート（別のルーター向けのセグメントと、予備の回線）。型番と物理 IF 名は未確定
+
+[roles]
+wan = "wan0"
+# 家の LAN のポート。1 つだけ書く（2 つ以上を書くとエラー。本機の中でブリッジは使わない）。
+# 家の LAN 以外の LAN 側の IF（別のセグメント）は、下の [[segments]] に書く。
+lan = ["lan0"]
+# 管理画面と SNMP の待ち受け先（WAN 側には公開しない）。"lan" は LAN 側（上の lan のセグメント）を意味する。
+# mgmt0 で受け付ける通信は SSH、管理画面、SNMP、ping だけにし、それ以外は nftables で破棄する。
+# 現在の実装（mapex net up）が管理用の IF で開けるのは、SSH と ping、[snmp] が有効なときの SNMP まで。
+# 管理画面（下の [console]）の待ち受けは LAN 側だけで、管理用の IF では通していない。"lan" は読み込むが、LAN 側は制限しない。
+management = ["mgmt0", "lan"]
+
+[map]
+# 学習用の仮ルール（ドキュメント用アドレス）。BIGLOBE の実際の値ではない。
+# 契約者固有の値（プレフィックス、アドレス、MAP ルールのプレフィックス）は、リポジトリに置くファイルには書かない。
+# BR アドレスと MAP ルールの境界は未確定（推測で埋めない）。
+rule_ipv6 = "2001:db8::/40"
+rule_ipv4 = "192.0.2.0/24"
+ea_bits = 16
+psid_offset = 4
+br_address = "2001:db8:ffff::1"
+ce_address_format = "draft03"   # rfc7597 | draft03。既定は draft03。BIGLOBE の実回線は draft03（2026-12-26 に確認）
+# 受け取ったプレフィックスを固定で指定する（省略可）。testbed と、DHCPv6 のクライアントなしでの確認に使う。
+# 下の値は学習用の仮ルールの例（IPv4 192.0.2.66、PSID 167 になる）。
+# DHCPv6-PD（dhcpcd とフック）で取得する場合は、この行を消す。手順は docs/deploy.md を参照。
+prefix = "2001:db8:42:a700::/56"
+# 受け取ったプレフィックスの状態ファイル。以下は既定値で、省略できる。
+# dhcpcd のフック（mapex prefix hook）が書き、mapex run が読む。上の prefix を書いた場合は読まない。
+prefix_state = "/run/mapex/prefix"
+
+[lan]
+# LAN 側の IF に付けるアドレス。このサブネット宛ての通信は、NAT せずに通常経路へ渡す。
+address = "192.168.1.1/24"
+
+[lan_ipv6]
+# LAN 側へのネイティブ IPv6 の提供（通常経路で転送する。XDP は使わない）。既定は無効。
+# 有効にすると、受け取ったプレフィックスの中の /64 を LAN の IF に割り当て（アドレスは <その /64>::1）、
+# IPv6 の転送（net.ipv6.conf.all.forwarding=1）とフィルター（WAN → LAN は応答だけ）を入れる。
+# 端末への配布（RA）は、下の ra で有効にする。
+enabled = false
+# 受け取ったプレフィックスの中の /64 の番号。既定は 1。0 は CE アドレスの /64 で、未対応（指定すると設定のエラー）。
+# 範囲は、/56 なら 1〜255。
+subnet_id = 1
+# LAN 側へ RA を送る（dnsmasq を使う。enabled = true が前提）。既定は無効。
+# LAN の IF に付いている /64 を通知する。[dns] が有効なら、RA の DNS サーバーはルーターの LAN 側の IPv6 アドレス。
+# DHCPv6 での端末へのアドレスの配布は未実装。
+ra = false
+
+# --- LAN 側のサービス（既定はすべて無効）。mapex が dnsmasq・chrony の設定を生成する。
+# dnsmasq は専用の unit（mapex-dnsmasq）で動かす。chrony は、ディストリビューションの chrony.service をそのまま使う。
+# 必要なパッケージ（Ubuntu 24.04）は dnsmasq-base と chrony。手順は docs/deploy.md を参照。
+
+[dhcp]
+# DHCP サーバー（IPv4。dnsmasq）。LAN の IF だけで待ち受ける。
+enabled = false
+# 配るアドレスの範囲（最初と最後）。[lan] address のサブネットの中で指定する。
+range_start = "192.168.1.100"
+range_end = "192.168.1.199"
+# リース時間（秒）。省略時は 43200。
+lease_secs = 43200
+# 配る既定の経路。省略時は [lan] address のアドレス。
+# router = "192.168.1.1"
+# 配る DNS サーバー。省略時は [lan] address のアドレス（[dns] が無効の場合は、指定が必須）。
+# dns_servers = ["192.168.1.1"]
+# 配るドメイン名。DHCP で受け取ったホスト名を、このドメインの名前として DNS で答える。
+# domain = "lan.example"
+# 固定の割り当て（必要な数だけ並べる）。
+# [[dhcp.hosts]]
+# mac = "00:00:5e:00:53:01"
+# address = "192.168.1.10"
+# name = "host1"
+
+[dns]
+# DNS の中継（dnsmasq）。LAN の IF だけで待ち受ける。
+enabled = false
+# 上流の DNS サーバー。省略時は、DHCPv6 で受け取った DNS サーバー（プレフィックスの状態ファイルの値）を使う。
+# upstream = ["2001:db8::53"]
+# ルーター自身の名前解決にも、この DNS の中継を使う（既定は false。enabled = true が要る）。
+# true にすると、mapex net up が systemd-resolved の設定の断片を置いて読み直させる（net down で消す）。
+# use_for_router = true
+
+[ntp]
+# LAN 側への NTP の提供（chrony）。有効にすると、mapex net up が /etc/chrony/conf.d/mapex.conf を置いて
+# chrony.service を起動し直す（net down で消して、もう一度起動し直す）。無効なら chrony に触れない。
+# ルーター自身の時刻合わせは、この設定に関係なく chrony.service が行う。
+enabled = false
+# 上流の NTP サーバーの追加（名前またはアドレス）。chrony の既定の設定の上流に加える。省略時は追加なし。
+# servers = ["ntp.example"]
+# LAN 側へ時刻を提供するか。省略時は true。
+serve_lan = true
+# 上流と同期できていないあいだも、LAN 側へ時刻を提供するか。省略時は false。
+serve_unsynced = false
+
+# --- 家の LAN 以外の LAN 側のセグメント、静的経路、セグメント間の転送の規則（書かなければ、従来と同じ動作）。
+# セグメントの IF は、[interfaces] に論理名を足すか（例：lan1 = "<物理 IF 名>"）、物理 IF 名をそのまま書く。
+# セグメントどうし・家の LAN とのあいだで、アドレスが重なる構成は使えない。
+# LAN 側のサービス（DHCP・DNS・RA・NTP）と IPv6 の提供は家の LAN だけで、セグメントには提供しない。
+
+# [[segments]]
+# name = "transit"              # 英数字・-・_。"lan"（家の LAN）と "wan" は使えない
+# iface = "lan1"                # [interfaces] の論理名か、物理 IF の名前
+# address = "192.168.2.1/30"    # ルーターのアドレス/長さ
+# internet = true               # 省略時は true。false にすると、インターネットへ出さない（トンネルとの間の転送を破棄）
+# xdp = true                    # 省略時は internet と同じ（mode = "fallback" では false）。false にすると、通常経路（残したポート）で転送する
+# input = "restricted"          # 省略時は restricted（ルーター自身宛ては ping だけ）。open にすると、家の LAN と同じく制限しない
+# services = ["dns", "ntp"]     # 省略時は無し。このセグメントからルーターの DNS の中継・NTP を使えるようにする（dns | ntp だけ。
+#                               # [dns]・[ntp] が有効であること。DHCP と RA は家の LAN だけ）
+
+# 静的経路。via は、家の LAN かセグメントの中のアドレス。
+# [[routes]]
+# to = "192.168.3.0/24"
+# via = "192.168.2.2"
+
+# セグメント間（家の LAN は "lan"）の転送の規則。書いた順に評価する。どれにも当たらなければ破棄する。
+# [[forward_rules]]
+# from = "transit"
+# to = "lan"
+# src = "192.168.3.10"          # 省略可。アドレスか CIDR
+# dst = "192.168.1.10"          # 省略可
+# proto = "tcp"                 # 省略可。tcp・udp・icmp
+# dport = [8080]                # 省略可。tcp・udp のときだけ
+# action = "accept"             # 省略時は accept。drop も書ける
+
+# 予備の回線への切り替え（既定は無効。書かなければ従来と同じ動作）。
+# [datapath] mode = "xdp" のときだけ使える（監視と切り替えは mapex run が行う）。
+# 予備の回線は IPv4 だけで、通常経路（masquerade）で転送する。IPv6 は切り替えない。
+# IF のアドレスと既定の経路は、dhcpcd（mapex-dhcpcd-backup@<IF>）が DHCP で受け取る。
+# [backup]
+# enabled = true
+# iface = "backup0"              # [interfaces] の論理名か、物理 IF の名前。ほかの役割の IF とは別にする
+# monitor_target = "203.0.113.1" # 監視の宛先（必須）。主回線のトンネル越しに ICMP echo を送る
+# interval_secs = 10             # 監視の間隔（既定 10）
+# timeout_secs = 2               # 応答を待つ時間（既定 2）
+# fail_count = 3                 # 連続してこの回数失敗したら、予備の回線へ切り替える（既定 3）
+# recover_count = 3              # 連続してこの回数成功したら、主回線へ切り戻す（既定 3）
+# state = "/run/mapex/backup"    # DHCP で受け取った内容の状態ファイル（既定）
+
+# ログの転送（既定は無効）。ディストリビューションの rsyslog を使い、mapex net up が設定の断片を置く。
+# 対象はホストの syslog 全体。min_level を info 以下にすると、契約者固有の値を含む記録も送られる。
+# [syslog]
+# enabled = true
+# server = "192.168.1.20"        # 送り先のアドレス（UDP）。必須
+# port = 514                     # 既定 514
+# min_level = "notice"           # 既定 notice。emerg | alert | crit | err | warning | notice | info | debug
+
+# SNMP（既定は無効）。v2c、読み出しだけ。専用の unit（mapex-snmpd.service）が、mapex の生成した設定だけを読む
+# snmpd を動かす。読み出せる範囲は system・IF-MIB・HOST-RESOURCES-MIB・UCD。
+# [snmp]
+# enabled = true
+# community = "CHANGE-ME"        # 必須。英数字と -_.:@+= だけ。このファイル（権限 600）にだけ書く
+# allow_from = ["192.168.1.20"]  # 必須。読み出し元（監視する機器のアドレスか、サブネット）
+# listen = ["192.168.1.1"]       # 待ち受けるアドレス（UDP 161）。省略時はルーターの LAN 側のアドレス。0.0.0.0・:: は使えない
+
+[datapath]
+mode = "xdp"          # xdp | fallback（ip6tnl + nftables）
+xdp_mode = "native"   # native | skb
+# 以下は既定値。省略できる。
+reserved_ports = 16       # 通常経路（ip6tnl + nftables）に残すポートの数。ポートセットの末尾から取る。1 ブロック（16）の倍数。既定は 1 ブロック分
+max_shared_conns = 4096   # ポートの使い回しで割り当てる通信の数の上限（全プロトコルの合計）
+mss = 1420                # TCP SYN の MSS の上限。0 なら書き換えない
+tunnel_mtu = 1460         # トンネルの IPv4 の MTU
+gc_interval_ms = 1000     # NAT 表の片付けの間隔（ミリ秒）
+# WAN 側の受信の振り分け（cpumap）。省略時は振り分けない（既定）。指定したときだけ有効になる。
+# WAN の受信キューの CPU が、BR からのパケットを内側の宛先ポートで選んだ CPU へ渡し、その CPU でデカプセル化と NAT を行う。
+# CPU の番号を並べる（64 個まで。重複は不可。存在しない CPU を書くと、mapex run が XDP を載せる前にエラーで終わる）。
+# 指定する場合は、振り分け先を 2 個以上にし、WAN の受信キューの CPU は含めない（1 個だけ、または受信の CPU を含めると、振り分けなしより遅くなることがある。計測は bench/fwd/README.md）。
+# wan_spread_cpus = [2, 3]
+# 振り分け先の CPU ごとのキュー（cpumap）の長さ。省略時は 2048。範囲は 1〜16384。wan_spread_cpus を指定したときだけ使う。
+# キューが満杯で破棄した数は、mapex stats の wan_spread_drop_queue に出る。
+# wan_spread_queue = 2048
+
+[timeouts]
+# NAT のタイムアウト（秒）。以下は既定値。省略できる。配列の通信と使い回しの通信で同じ値を使う。
+udp = 300
+icmp = 60                # ICMP echo
+tcp_established = 7440   # TCP 成立中
+tcp_transitory = 240     # TCP 成立前・片方向の FIN
+tcp_closed = 10          # TCP 終了後（RST、または両方向の FIN）
+
+# 通知（docs/design/notifications.md）。設計の提案の段階。
+[notify.syslog]
+enabled = false
+server = "192.168.1.10"   # 転送先。LAN 側または管理用のネットワークのアドレス（WAN 側は不可）
+port = 514                # 既定はプロトコルで変わる（udp・tcp は 514、tcp-tls は 6514）
+protocol = "udp"          # udp | tcp | tcp-tls
+format = "rfc5424"        # rfc5424 | rfc3164
+min_severity = "notice"   # 転送する重要度の下限
+facility = "local0"
+
+[notify.snmp]
+enabled = false
+version = "v3"                       # v3 | v2c
+allowed_sources = ["192.168.1.10"]   # 送信元の制限。v2c では必須
+trap_enabled = false
+trap_server = "192.168.1.10"         # トラップの送信先。LAN 側または管理用のネットワーク
+trap_port = 162
+trap_version = "v3"                  # v3 | v2c
+# 認証情報（コミュニティ名、v3 のパスワード）はこのファイルに書かない設計である。
+# 設定用の API（PUT /api/v1/notify/snmp/credentials）は未実装（設計の段階。作られていない）。
+# 実装済みの SNMP の設定は、上の [snmp]（community を含む）で行う。
+
+# ---------------------------------------------------------------------------
+# ポート開放（静的 NAPT。書かなければ、従来と同じ動作。32 件まで）
+# ---------------------------------------------------------------------------
+# 外から、自分の外側ポート宛てに始まる通信を、LAN の端末の決まったポートへ転送する。
+# external_port は、自分のポートセットのうち、XDP の NAT 表が使うポートから選ぶ
+# （通常経路に残したポートは使えない。使えるポートは mapex port-forwards --json の xdp_ports）。
+# TCP と UDP だけ。送信元の制限は無い。mode = "fallback" では効かない。
+# 変更の反映は systemctl reload mapex-run（または mapex config apply）。手順は docs/deploy.md §8。
+# 下の値は学習用（[map] の仮のルールでのポートセットの中のポート）。
+#
+# [[port_forwards]]
+# name = "web"                  # 任意
+# proto = "tcp"                 # "tcp" か "udp"
+# external_port = 6770
+# internal_ip = "192.168.1.10"  # 家の LAN か、xdp = true のセグメントの端末
+# internal_port = 8080
+# enabled = true                # 既定 true
+
+# ---------------------------------------------------------------------------
+# 管理画面（mapex console。既定は無効）
+# ---------------------------------------------------------------------------
+# mapex serve（unit は mapex-console.service）が、HTTPS（自己署名証明書）で待ち受ける。
+# この節は、/etc/mapex/console.toml に書いてもよい（mapex run・mapex net は、この節を読み飛ばす）。
+# 起動の前に、/etc/mapex/console（権限 700）を作り、sudo mapex serve passwd で管理者パスワードを設定する。
+# 読み取り・診断・ログインと、設定の変更（保留・適用・確定）。手順は docs/deploy.md §8。
+#
+# [console]
+# enabled = true
+# 待ち受けるアドレス。省略すると、ルーターの LAN 側のアドレス。
+# 全アドレス（0.0.0.0・::）と、WAN 側の IF のアドレスは設定のエラー。
+# listen = ["192.168.1.1"]
+# port = 8443
+# アドレス以外の名前で画面を開く場合に、許可する名前を書く。
+# hostnames = ["router.example"]

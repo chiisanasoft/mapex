@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" role="img" aria-label="mapex">
+  <title>mapex</title>
+  <!-- ポートセットのマスを模した 3×3 の図形。塗ったマスは使用中、薄いマスは空き。
+       色は無彩色だけで、ダークの配色（prefers-color-scheme）では明暗を入れ替える。
+       docs/logo.svg と web/public/favicon.svg は同じ内容にする（画面の中の図形は web/src/Logo.tsx）。 -->
+  <style>
+    .u { fill: #161616; }
+    .f { fill: #b8b8b8; }
+    @media (prefers-color-scheme: dark) {
+      .u { fill: #f2f2f2; }
+      .f { fill: #5c5c5c; }
+    }
+  </style>
+  <rect class="u" x="2" y="2" width="8" height="8" rx="1.5"/>
+  <rect class="u" x="12" y="2" width="8" height="8" rx="1.5"/>
+  <rect class="u" x="22" y="2" width="8" height="8" rx="1.5"/>
+  <rect class="u" x="2" y="12" width="8" height="8" rx="1.5"/>
+  <rect class="u" x="12" y="12" width="8" height="8" rx="1.5"/>
+  <rect class="f" x="22" y="12" width="8" height="8" rx="1.5"/>
+  <rect class="u" x="2" y="22" width="8" height="8" rx="1.5"/>
+  <rect class="f" x="12" y="22" width="8" height="8" rx="1.5"/>
+  <rect class="f" x="22" y="22" width="8" height="8" rx="1.5"/>
+</svg>

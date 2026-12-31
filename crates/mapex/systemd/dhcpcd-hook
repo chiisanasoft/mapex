@@ -1,0 +1,4 @@
+#!/bin/sh
+# dhcpcd のフック（/etc/mapex/dhcpcd-hook）。dhcpcd が渡す環境変数（reason、new_dhcp6_ia_pd1_prefix1 など）を
+# mapex が読み、状態ファイルの更新と、通常経路のプレフィックスで決まる設定の作り直しを行う。
+exec /usr/local/bin/mapex prefix hook --config /etc/mapex/mapex.toml --net-state /run/mapex/net.state

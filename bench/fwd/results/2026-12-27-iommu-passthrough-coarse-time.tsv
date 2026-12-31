@@ -1,0 +1,7 @@
+label	dir	flows	set	size	fwd_cpus	spread_cpus	gen_cpus	rate	gen_pps	secs	fwd_pps	rx_pps	rx_missed_pps	tx_pps	tx_nic_pps	rx_nic_pps	fwd_tx_pps	fwd_busy	spread_busy	gen_busy	all_busy	mapex_other	nic_rx_other	kernel	iommu	governor	commit
+repeat	lan	224	all	60	3	-	0,1	0	8950579	7.03	3083235	3084268	5894724	12063279	12063289	3084247	3084319	99	-	99,99	99,99,0,99,0,0	-	rx_missed_errors+41464940	6.8.0-163-generic	passthrough	powersave	3563103
+repeat	lan	224	all	60	3	-	0,1	0	8998092	7.03	3074132	3072007	5935334	12081331	12081343	3072000	3074009	99	-	99,99	99,99,1,99,0,0	-	rx_missed_errors+41740622	6.8.0-163-generic	passthrough	powersave	3563103
+repeat	lan	224	all	60	3	-	0,1	0	8984985	7.03	3090172	3089892	5876847	12054325	12054335	3089901	3087587	99	-	99,99	99,99,0,99,0,0	-	rx_missed_errors+41340312	6.8.0-163-generic	passthrough	powersave	3563103
+repeat	wan	224	all	100	3	-	0,1	0	8821145	7.02	3293484	3288367	4483478	11071492	11071672	3287906	3300288	99	-	99,99	99,99,0,99,0,0	-	rx_missed_errors+31482724	6.8.0-163-generic	passthrough	powersave	3563103
+repeat	wan	224	all	100	3	-	0,1	0	8822784	7.04	3282935	3283043	4408583	10972938	10973002	3283036	3281382	99	-	99,99	99,99,1,99,0,0	-	rx_missed_errors+31017333	6.8.0-163-generic	passthrough	powersave	3563103
+repeat	wan	224	all	100	3	-	0,1	0	8816230	7.03	3279965	3280035	4477817	11037932	11037915	3280031	3280067	99	-	99,99	99,99,0,99,0,0	-	rx_missed_errors+31501202	6.8.0-163-generic	passthrough	powersave	3563103

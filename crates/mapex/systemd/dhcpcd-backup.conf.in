@@ -1,0 +1,13 @@
+# 予備の回線の IF 用の dhcpcd の設定（/etc/mapex/dhcpcd-backup.conf）。@BACKUP@ を予備の回線の IF 名に置き換える。
+# 予備の回線の IF だけを対象にする。IPv4 だけ（DHCP）。
+allowinterfaces @BACKUP@
+ipv4only
+noipv4ll
+# 既定の経路は、dhcpcd には入れさせない（main の経路表を変更しない）。フックが、受け取った中継先を
+# 予備の回線の経路表に入れる
+nogateway
+nohook resolv.conf, hostname
+# DNS サーバーを要求する。受け取った値は、フックが状態ファイルに記録する（切り替えているあいだの
+# DNS の中継の上流に使う。resolv.conf は変更しない）
+option domain_name_servers
+script /etc/mapex/dhcpcd-backup-hook

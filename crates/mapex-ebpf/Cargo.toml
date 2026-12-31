@@ -1,0 +1,20 @@
+[package]
+name = "mapex-ebpf"
+version = "0.1.0"
+edition.workspace = true
+# eBPF のプログラムだけ、ユーザー空間（workspace の MIT OR Apache-2.0）と別のライセンスにする。
+# カーネルに読み込むオブジェクトの license の文字列（src/main.rs の LICENSE）と対応する
+license = "MIT OR GPL-2.0-only"
+description = "XDP programs (eBPF) of mapex: MAP-E NAT, IPv4-in-IPv6 encapsulation and decapsulation"
+
+[dependencies]
+mapex-common = { path = "../mapex-common" }
+
+aya-ebpf = { workspace = true }
+
+[build-dependencies]
+which = { workspace = true }
+
+[[bin]]
+name = "mapex"
+path = "src/main.rs"

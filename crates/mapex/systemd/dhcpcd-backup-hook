@@ -1,0 +1,5 @@
+#!/bin/sh
+# 予備の回線の IF 用の dhcpcd のフック（/etc/mapex/dhcpcd-backup-hook）。dhcpcd が渡す環境変数
+# （reason、new_routers、new_domain_name_servers）を mapex が読み、状態ファイルと、予備の回線の経路表の
+# 既定の経路を更新する。
+exec /usr/local/bin/mapex backup hook --config /etc/mapex/mapex.toml --net-state /run/mapex/net.state
