@@ -90,6 +90,10 @@ enabled = false
 # ルーター自身の名前解決にも、この DNS の中継を使う（既定は false。enabled = true が要る）。
 # true にすると、mapex net up が systemd-resolved の設定の断片を置いて読み直させる（net down で消す）。
 # use_for_router = true
+# DNS リバインディングの対策の例外（既定は無し）。上流がプライベートアドレス（RFC 1918 など）を答える名前は、
+# 既定では端末に返さない。上流（別の DNS サーバー）が LAN の中のアドレスを答えるドメインがある場合だけ、ここに書く。
+# LAN の端末の名前（DHCP で受け取った名前、固定の割り当ての名前）は dnsmasq 自身が答えるので、書かなくてよい。
+# rebind_ok = ["home.example"]
 
 [ntp]
 # LAN 側への NTP の提供（chrony）。有効にすると、mapex net up が /etc/chrony/conf.d/mapex.conf を置いて

@@ -166,6 +166,13 @@
   - **フォールバック**：`mapex run`が止まっても`net up`の設定は残り、通常経路が残した16ポートだけで転送する。全ポートを通常経路に使わせるには、設定を`mode = "fallback"`にして`net down`・`net up`をやり直す
   - **経路**：mainの経路表の既定の経路は変更しない（管理用のネットワーク向けの既定の経路を変えないため）。`[[segments]]`・`[[routes]]`を書いた場合は、セグメントの接続経路と静的経路がmainの経路表にも入る。セグメントのサブネット・静的経路の宛先が、管理用のIFに付いているサブネットと重なる（含む・含まれる）場合は、`net up`がエラーにして何も入れない（2026-12-28の追加）。`net plan`も同じ検査を行い、結果を表示する。制限：管理用のIFにアドレスが無い・読めないときは検査されない（警告を1行出して続ける）。家のLANのサブネットが、有効な管理用のIFのサブネットと重なる場合も、`net up`がエラーにする（2026-12-30の追加。`net plan`は結果を表示する。無効なIF・アドレスの無いIFは対象外）。専用の経路表と`ip rule`で、LANのIFから来た通信と、ほかに経路が無い場合のルーター自身の通信をトンネルへ送る。**LANから管理用のネットワークへは届かない**
   - **ルーター自身宛ての通信の制限**（nftables）：WANのIFは、近隣探索・RA・ICMPv6のエラー、DHCPv6クライアント宛て、BRからのIPv4-in-IPv6だけを通す。トンネルから届くルーター自身宛ての新しい通信は破棄する。管理用のIFは、SSH・ping・近隣探索など・DHCPクライアント宛てだけを通す。`[snmp]`が有効なときは、UDP 161も通す（下の「ログの転送とSNMP」）。管理画面（下の「管理画面」。TCP 8443）は、管理用のIFでは通していない（待ち受けはLAN側だけ）。LAN側は制限しない。管理用のIFとの間の転送は破棄する
+  - **トンネルから届く転送の制限（2027-01-01の追加。testbedで確認。実機に導入済み）**：トンネルのIFから入る転送は、応答（established・related）だけ通し、それ以外は`forward_tunnel_dropped`に数えて破棄する。理由：XDPを載せていないあいだ（`mode = "fallback"`、`mapex run`の停止中・起動の前）に、外からLANの端末宛てに始まる通信が、通常経路でそのまま転送されていた（セキュリティの点検での指摘。testbedの`net-check.sh`で再現した。修正の後は、端末に届かない）。LANから始まった通信の戻りは通る。確認：`net-check.sh`（49項目）
+  - **実機への導入（2027-01-01。トンネルから届く転送の制限、DNSリバインディングの対策、chronyの断片の`allow`の限定。1回の値）**
+    - 実機でのビルドで、単体テスト197件が成功した。実行ファイルを更新し、`mapex-net`を起動し直した（ほかのunitも一緒に起動し直る）。家のLANの端末のIPv4の通信が止まったのは約17秒
+    - 起動し直しの後：6個のunit（net・run・dhcpcd@・dnsmasq・console・chrony）がactiveで、失敗したunitは0。nftablesのforwardに`forward_tunnel_dropped`の規則が入った（カウンターは0）。chronyの断片は、`binddevice`と、家のLANのネットワークの`allow`と、`allow ::/0`（セグメントなし・`[lan_ipv6]`が有効の形）。dnsmasqの設定に`stop-dns-rebind`・`rebind-localhost-ok`が入った
+    - 端末からのIPv4・IPv6、DNSの解決、家のLANの端末からのNTPの応答、管理画面の応答を確認した。NATの破棄（`lan_drop_full_*`・`lan_drop_race`）は0
+    - `chrony.service`は、起動し直しから約45秒で上流と同期した（起動し直しの直後は未同期）
+    - 未確認：実回線の上流がプライベートアドレスを答える名前への影響（家のLANの端末で問題が出たという報告は無い）
   - **WANのIF宛てのpingは破棄する**（設定での切り替えは未実装）
   - **プレフィックスの取得（DHCPv6-PD。実装済み。testbedと、実回線の試験接続で確認）**
     - dhcpcd（WANのIFだけを対象にする）がプレフィックスを取得し、フックで`mapex prefix hook`を実行する。フックは状態ファイル（既定は`/run/mapex/prefix`、権限600）を書き、通常経路のうちプレフィックスで決まる設定（CEアドレス、`ip6tnl`、経路、`ip rule`、SNAT）を作り直す
@@ -203,8 +210,10 @@
   - **LAN側のサービス（2026-12-27の実装。testbedで確認。実機のホストに、unitを導入済み（2026-12-30）。2026-12-31の試験接続で、実機のホストで動いた。同じ日に自動起動を有効にした）**
     - 方針（2026-12-27決定）：自作しない。mapexが設定ファイルからdnsmasq・chronyの設定を生成する。dnsmasqは専用のunitで動かし、chronyはディストリビューションの`chrony.service`をそのまま使う。XDPとnftablesの変更は無い。**既定はすべて無効**
     - dnsmasq（`[dhcp]`・`[dns]`・`[lan_ipv6] ra`）：DHCP（IPv4。固定の割り当てを含む）、DNSの中継、RA。待ち受けはLANのIFだけ（`[[segments]] services`に`dns`を書いたセグメントがあれば、そのIFでもDNSだけ待ち受ける）
+      - DNSリバインディングの対策（2027-01-01の追加。testbedで確認。実機に導入済み＝上の「実機への導入（2027-01-01）」）：dnsmasqの設定に`stop-dns-rebind`・`rebind-localhost-ok`を入れる。上流がプライベートアドレス（RFC 1918、リンクローカル、ULAなど。dnsmasqの判定による）を答える名前は、端末に返さない。`127.0.0.0/8`を指す応答は通す。LANの端末の名前（DHCPで受け取った名前、固定の割り当ての名前）は、dnsmasq自身が答えるので影響しない。例外は`[dns] rebind_ok`（ドメインの一覧。既定は無し。`rebind-domain-ok`になる）：上流がLANの中のアドレスを答える構成で、そのドメインを書く
     - chrony（`[ntp]`）：LAN側へのNTPの提供。待ち受けはLANのIFだけ（`services`に`ntp`を書いたセグメントがある場合は、IFを固定しない。下の「家のLAN以外のLAN側のセグメント」）。専用のunitは無く、ディストリビューションの`chrony.service`を常に動かしたままにする（ルーター自身の時刻合わせは、`[ntp]`の設定に関係なくこのサービスが行う）
-      - `[ntp]`が有効なら、`mapex net up`が設定の断片`/etc/chrony/conf.d/mapex.conf`（LANのIFだけで待ち受ける設定）を置いて、`chrony.service`を起動し直す。`net down`は断片を消して、もう一度起動し直す。`[ntp]`が無効なら、chronyに触れない
+      - `[ntp]`が有効なら、`mapex net up`が設定の断片`/etc/chrony/conf.d/mapex.conf`（LANのIFだけで待ち受ける設定と、応答を返す相手の`allow`）を置いて、`chrony.service`を起動し直す。`net down`は断片を消して、もう一度起動し直す。`[ntp]`が無効なら、chronyに触れない
+      - 断片の`allow`（2027-01-01の変更。testbedで確認。実機に導入済み＝上の「実機への導入（2027-01-01）」）：引数なし（全アドレス）をやめ、家のLANのネットワーク、`services`に`ntp`を書いたセグメントのネットワーク、それらのIFの先にある静的経路（`[[routes]]`）の宛先に限定した。IPv6は、待ち受けのIFを固定している場合だけ応答する（`[lan_ipv6]`が有効なら`::/0`、無効なら`fe80::/10`。アドレスでは限定せず、IFの固定で限定する）
       - `[ntp] servers`は、chronyの既定の上流への追加
       - `net down`が実行されなかった場合（異常終了、再起動）、断片は残る。次の`net up`が書き直す
     - コマンド：`mapex svc gen`（dnsmasqの設定の生成）、`mapex svc plan`（内容の表示だけ）、`mapex svc needed dnsmasq`（動かす設定かどうかを終了コードで返す）。chronyの断片の内容は`mapex net plan`に出る
@@ -215,18 +224,18 @@
     - 未実装：DHCPv6での端末へのアドレスの配布
     - 確認済み（2026-12-31の試験接続）：`mapex-dnsmasq`のunitのsystemdでの動作、実機のホストでの`chrony.service`の起動し直しと上流との同期、実回線の上流のDNS（DHCPv6で受け取れた）、DNSの中継、家のLANの端末からのDNS・NTP
     - 未確認：実際の端末でのDHCPの受け取りの詳細、固定の割り当て。ホスト上で`systemd-resolved`と待ち受けが重ならないことを直接見た記録は無い（両方が動いている状態で、端末からのDNSは通った）
-    - 確認：testbedの`lan-check.sh`（70項目。vethだけの構成と、物理ポートを使う2構成で確認）。`cargo test`の件数は、下の「家のLAN以外のLAN側のセグメント」
+    - 確認：testbedの`lan-check.sh`（77項目。vethだけの構成と、物理ポートを使う2構成で確認）。`cargo test`の件数は、下の「家のLAN以外のLAN側のセグメント」
   - **家のLAN以外のLAN側のセグメント、セグメント間の転送とフィルター、静的経路（2026-12-27の実装。testbedで確認。増設するカードでは未確認）**
     - 設定：`[[segments]]`（名前、IF、ルーターのアドレス、`internet`、`xdp`、`input`）、`[[routes]]`（静的経路。`to`・`via`）、`[[forward_rules]]`（セグメント間の許可・破棄。家のLANは`"lan"`）。**書かなければ、`net up`の内容もXDPの載せ先も従来と同じ**。家のLAN（`[roles] lan`）は1ポートのまま
     - `mapex net up`が入れるもの：セグメントのIFのUPとアドレス。接続経路（家のLANとセグメント）と静的経路を、トンネル用の経路表にも入れる（LAN側から来た通信は`ip rule`でこの経路表を先に引くので、入れないとセグメント宛て・静的経路の宛先がBRへ送られる）。静的経路はmainの経路表にも入れる。`internet = true`のセグメントのIFに`ip rule`
     - nftables（`inet mapex_fw`）：LAN側のIFの間（家のLANを含む）の転送は、応答（established・related）を通し、`[[forward_rules]]`を書いた順に評価し、どれにも当たらなければ**破棄して`segment_dropped`に数える**。規則はIPv4だけで、セグメント間のIPv6は破棄する。`internet = false`のセグメントは、トンネルとの間の転送を破棄する
     - セグメントからのルーター自身宛ては、既定（`input = "restricted"`）ではpingと近隣探索だけ通す（ほかは`segment_input_dropped`に数えて破棄）。`input = "open"`にすると、家のLANと同じく制限しない
     - セグメントへのDNS・NTPの提供（`[[segments]] services = ["dns", "ntp"]`。既定は無し。2026-12-28の追加）：書いたセグメントのIFからのDNS（53番）・NTP（123番）をnftablesが通す（`input = "restricted"`のまま）。dnsmasqは、そのIFでもDNSだけ待ち受ける（先のネットワーク＝静的経路の宛先からのクエリにも応答する）。`dns`は`[dns]`が、`ntp`は`[ntp]`が有効でなければ設定の誤り。**DHCPとRAは家のLANだけ**
-      - `ntp`を書いたセグメントがある場合、chronyの断片は待ち受けのIFを固定しない（chronydが固定できるIFは1つだけのため）。届く範囲はnftablesの制限で決まる（家のLAN、`ntp`を書いたセグメント、`input = "open"`のセグメント）。IFを固定しない状態の実物のchronydで、家のLANからは応答があり、WAN側・管理用の側からは応答が無いことを確認した（testbedの`lan-check.sh`）
+      - `ntp`を書いたセグメントがある場合、chronyの断片は待ち受けのIFを固定しない（chronydが固定できるIFは1つだけのため）。届く範囲は、nftablesの制限と、断片の`allow`の両方で決まる（2027-01-01の変更。家のLAN、`ntp`を書いたセグメント、それらのIFの先の静的経路の宛先）。**`input = "open"`のセグメントでも、`services`に`ntp`が無ければ応答しない**（以前は応答していた）。`ntp`を書いたセグメントがある構成では、IPv6の`allow`を書かないので、**家のLANの端末へのIPv6でのNTPの応答は無くなる**（DHCPで配るNTPサーバーはIPv4のアドレス）。IFを固定しない状態の実物のchronydで、家のLANからは応答があり、WAN側・管理用の側からは応答が無いことを確認した（testbedの`lan-check.sh`。nftablesのinputの規則を一時的に外しても、管理用の側には応答しない）。セグメントの機器と静的経路の宛先の端末には応答し、設定に無いネットワークの送信元には応答しないことも確認した（`seg-check.sh`）
     - `mapex run`は、`lan_ingress`を家のLANと`xdp = true`のセグメントのIFに載せる。**NAT表は共有**する。XDPのプログラムの変更は無い（NATの要素が端末側のMACアドレスと受信したIFを持つので、戻りは通信ごとのIFへREDIRECTする）
     - 「NATせずに通常経路へ渡す宛先」：`--local-prefix`を指定しなければ、家のLAN・セグメントのネットワーク・静的経路の宛先を自動で入れる。**上限は8個**（超えると設定のエラー）
     - 制限：セグメントの間・家のLANとの間で、アドレスが重なる構成は使えない（NATのキーにIFが無い）。LAN側のサービスのうちDHCP・RAと、IPv6の提供は家のLANだけ（DNS・NTPは、上の`services`でセグメントにも提供できる）。同じIFから入って同じIFへ出る転送は、フィルターの対象にしていない（従来どおり通す）。セグメントのIFには、UDPのRSSの設定を入れていない。`xdp = false`のセグメントは、残した16ポートを家のLANと共有する
-    - 確認：testbedの`seg-check.sh`（48項目。vethだけの構成と、物理ポートを使う2構成）。`cargo test`の件数は、下の「ログの転送とSNMP」。性能（計測値。`iommu.passthrough=1`、1個のCPU。条件は§7のフェーズ5）：行き307.3万・308.4万・310.2万、戻り328.8万パケット/秒で、変更の前と同じ範囲
+    - 確認：testbedの`seg-check.sh`（49項目。vethだけの構成と、物理ポートを使う2構成）。`cargo test`の件数は、下の「ログの転送とSNMP」。性能（計測値。`iommu.passthrough=1`、1個のCPU。条件は§7のフェーズ5）：行き307.3万・308.4万・310.2万、戻り328.8万パケット/秒で、変更の前と同じ範囲
     - 未確認：増設するカード（igb・igc）でのネイティブXDPと、ixgbeとの間のREDIRECT
   - **予備の回線への切り替え（2026-12-28の実装。testbedで確認。実機では未実行。既定は無効）**
     - 設定は`[backup]`（`enabled`・`iface`・`monitor_target`・`interval_secs`・`timeout_secs`・`fail_count`・`recover_count`・`state`）。無い、または`enabled = false`なら、`net up`の内容も`mapex run`の動作も従来と同じ。`[datapath] mode = "xdp"`のときだけ使える（監視と切り替えを`mapex run`が行うため。`fallback`では設定のエラー）
@@ -267,7 +276,7 @@
       - nftables：`[snmp]`が有効なとき、管理用のIFでUDP 161を通す。LAN側は制限が無いので、読み出し元はsnmpdの設定で限定する。WAN・予備の回線・制限つきのセグメントからは届かない
       - コマンド：`mapex svc gen snmpd`・`mapex svc needed snmpd`。`mapex svc plan`は、communityを伏せて表示する
     - 必要なパッケージ（Ubuntu 24.04）：`rsyslog`（実機に導入済み）、`snmpd`（**実機に導入済み**。2026-12-30）。`snmpd`を導入すると既定の`snmpd.service`が起動するので、導入の後に停止して無効にする（実機では停止・無効化済み）。確認用のクライアント（パッケージ`snmp`）は、実機に導入していない（確認のときは、一時ディレクトリに展開して使う。`testbed/README.md`）
-    - 確認：`cargo test`は239件（下の「管理画面」）、testbedの`mon-check.sh`（24項目。Dockerと、実機の名前空間（2026-12-30。物理ポートを使う2構成）。実機での実行には`MAPEX_MON_RSYSLOG_DIR`の指定が要る＝rsyslogdのAppArmorのため）。AppArmorが有効なrsyslogdが、mapexの置いた断片を読んでUDPで送れることは、実機の名前空間で確認した
+    - 確認：`cargo test`は240件（下の「管理画面」）、testbedの`mon-check.sh`（24項目。Dockerと、実機の名前空間（2026-12-30。物理ポートを使う2構成）。実機での実行には`MAPEX_MON_RSYSLOG_DIR`の指定が要る＝rsyslogdのAppArmorのため）。AppArmorが有効なrsyslogdが、mapexの置いた断片を読んでUDPで送れることは、実機の名前空間で確認した
     - 未確認：ホストの`/etc/rsyslog.d`に置く断片そのものと、`rsyslog.service`を`net up`・`net down`が起動し直す動作、journaldが優先度の印を読むこと、`mapex-snmpd`のsystemdでの動作、IPv6でのSNMP
   - **再起動からプレフィックスの取得までのLAN側の動作（2026-12-28。testbedの`lan-check.sh`で確認）**：DHCP（IPv4）は配る。DNSの中継は、上流が無いので拒否（REFUSED）をすぐに返す。RAは出ない。IPv4の転送はできない。取得の後、dnsmasqを起動し直さずに、DNSの上流とRAが入る。NTPの取得の前の応答は未確認。詳細は`crates/mapex/systemd/README.md`
   - **管理用のIFのARPの設定と、gratuitous ARP（2026-12-30の実装。testbedで確認。実際のスイッチと端末では未確認）**
@@ -326,7 +335,7 @@
         - fallback→xdpを適用→確定。通信が止まったのは約16秒
         - 通常経路（fallback）だけの状態でも、端末のIPv4の通信が通った
       - **実機で未確認**：LAN側のアドレスの変更（新しいアドレスでの確定）、適用の失敗時（`mapex-net`の起動の失敗）の戻し、適用の途中での中断と、再起動時の`recover`
-    - 確認：`cargo test`は239件（2027-01-01。システム診断の追加の後。Dockerのtestbedで実行。うち`mapex`は173件）。実機でのビルドでは、導入した版で単体テスト196件が成功した（`mapex`と`mapex-core`の合計）。testbedの`console-check.sh`（166項目。うちシステム診断は19。Docker、vethだけの構成。設定の変更は実物の`mapex config`につなぎ、systemctl・systemd-runは差し替え）
+    - 確認：`cargo test`は240件（2027-01-01。トンネルからの転送の制限・DNSリバインディングの対策・chronyの`allow`の変更の後。Dockerのtestbedで実行。うち`mapex`は174件）。実機でのビルドでは、導入した版で単体テスト197件が成功した（`mapex`の174件と、`mapex-core`ほかの合計）。testbedの`console-check.sh`（166項目。うちシステム診断は19。Docker、vethだけの構成。設定の変更は実物の`mapex config`につなぎ、systemctl・systemd-runは差し替え）
     - 未確認：ブラウザーでの表示（実際のバックエンドにつないだ状態。確認中）、実際のバックエンドにつないだブラウザーでの編集、LAN側のアドレスの変更の後の新しいアドレスでの確定、待ち受けの変更での起動し直し、画面からの`mapex run`の起動し直しと本体の再起動（実物）、`[ntp]`・`[syslog]`・`[dns]`の変更（設定の断片の置き直しだけになる適用）、HTTP/2のkeep-aliveとヘッダーの読み取りのタイムアウトで接続が切れること（設定を入れただけ）、tracerouteの実行（実機にあるのはtracepath）、セグメント・予備の回線・`[syslog]`・`[snmp]`を有効にした設定でのAPIの内容、IPv6のアドレスでの待ち受け、セグメント・静的経路・セグメント間の規則の編集の適用（増設するカードが無いため、実機では未確認。testbedでも保留と差分まで）
   - **設定の検査・比較・適用（`mapex config`。2026-12-31の実装。testbedで確認。実機では、管理画面経由で一部を確認）**
     - 管理画面とSSHから、同じ手順で設定ファイル（`/etc/mapex/mapex.toml`）を変更するためのコマンド。`--json`を付けると、結果をJSONの1行で出力する。仕様の正本は`crates/mapex/systemd/README.md`の「設定の検査・比較・適用」。SSHからの使い方は`docs/deploy.md` §8
@@ -338,7 +347,7 @@
       - `status`：状態（`idle`・`pending`・`applying`・`interrupted`）と直近の結果。`history`：履歴の一覧（5世代まで）。`restore-from-history <n>`：履歴の設定を適用する（applyと同じく、確認待ちに入る）
       - `recover`：確認待ちのまま再起動された場合に、元の設定へ戻す。`mapex-net.service`の`ExecStartPre`が実行する（手で実行する必要は無い）
     - **影響の判定**（変更のあった節・キーごとに範囲を決め、いちばん広いものを使う。判断がつかないものは`mapex-net`以下すべて）
-      - `[dhcp]`、`[dns] upstream`、`[lan_ipv6] ra`：`mapex-dnsmasq`の起動し直し。リンク断・NAT表の消去は無い
+      - `[dhcp]`、`[dns] upstream`・`rebind_ok`、`[lan_ipv6] ra`：`mapex-dnsmasq`の起動し直し。リンク断・NAT表の消去は無い
       - `[ntp]`、`[syslog]`、`[dns] enabled`・`use_for_router`：設定の断片の置き直しと、サービスの読み直し（`[dns]`の2つは`mapex-dnsmasq`も）。mapexのほかのunitは起動し直さない。断片のほかの`net up`の手順が変わる場合は、`mapex-net`以下すべて
       - `[snmp] community`・`allow_from`：`mapex-snmpd`。`[console]`：`mapex-console`
       - `[timeouts]`、`[datapath]`の`xdp_mode`・`max_shared_conns`・`wan_spread_cpus`・`wan_spread_queue`・`gc_interval_ms`：`mapex-run`の起動し直し。**リンク断とNAT表の消去あり**

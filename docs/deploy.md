@@ -340,7 +340,7 @@ WAN のリンク断とプレフィックス（2026-12-31 の追加。Docker の 
 
 ### LAN 側のサービス（dnsmasq・chrony。既定はすべて無効）
 
-状態：2026-12-27 に実装した。testbed（`lan-check.sh` 70 項目。veth だけの構成と、実機の物理ポートを使う 2 構成）で確認した。実機のホストには、パッケージと `mapex-dnsmasq` の unit を導入済みである。2026-12-31 の試験接続で、`mapex-dnsmasq` の systemd での動作と、`net up` が実機の `chrony.service` を起動し直して上流と同期することを確認した（同じ日に自動起動を有効にした）。unit の説明は [crates/mapex/systemd/README.md](../crates/mapex/systemd/README.md) の「LAN 側のサービス」を参照。
+状態：2026-12-27 に実装した。testbed（`lan-check.sh` 77 項目。veth だけの構成と、実機の物理ポートを使う 2 構成）で確認した。実機のホストには、パッケージと `mapex-dnsmasq` の unit を導入済みである。2026-12-31 の試験接続で、`mapex-dnsmasq` の systemd での動作と、`net up` が実機の `chrony.service` を起動し直して上流と同期することを確認した（同じ日に自動起動を有効にした）。unit の説明は [crates/mapex/systemd/README.md](../crates/mapex/systemd/README.md) の「LAN 側のサービス」を参照。
 
 | サービス | 設定 | 内容 |
 |---|---|---|
@@ -371,9 +371,14 @@ WAN のリンク断とプレフィックス（2026-12-31 の追加。Docker の 
   - 確認済み（2026-12-31 の試験接続の段階 1）：実機の systemd-resolved で、断片による名前解決。停止の後、ホストは起動前と同じ状態に戻った。見つかった問題と修正：`/etc/systemd/resolved.conf.d` のディレクトリが無いと、`net up` が失敗した。**修正済み**（2026-12-31。Docker の testbed で確認。実機・systemd での動作は未確認）：`net up` が、断片の置き場所のディレクトリを、無ければ作る
   - 未確認：管理用の IF が受け取った DNS サーバーより優先されることを、個別に見た記録は無い。testbed には systemd-resolved が無く、断片が置かれること・消えることだけを確認した。実機での確認の方法は [crates/mapex/systemd/README.md](../crates/mapex/systemd/README.md) の「ルーター自身の名前解決」にある
 - DNS の上流：プレフィックスのフック（`mapex prefix hook`・`set`・`clear`）が上流の一覧を書き直し、dnsmasq に読み直させる（起動し直さない）
+- DNS リバインディングの対策（2027-01-01 の追加。testbed で確認。実機に導入済み＝下の「ルーター自身宛ての通信の制限」の「実機への導入（2027-01-01）」）：dnsmasq の設定に `stop-dns-rebind`・`rebind-localhost-ok` を入れる。上流がプライベートアドレス（RFC 1918、リンクローカル、ULA など。dnsmasq の判定による）を答える名前は、端末に返さない（dnsmasq の記録に `possible DNS-rebind attack detected` と出る）。`127.0.0.0/8` を指す応答は通す
+  - LAN の端末の名前（DHCP で受け取った名前＋`[dhcp] domain`、固定の割り当ての名前）は、dnsmasq 自身が答えるので影響しない
+  - 例外：上流（別の DNS サーバー）が LAN の中のアドレスを答える構成では、そのドメインを `[dns] rebind_ok = ["<ドメイン>"]` に書く（既定は無し。`rebind-domain-ok` になる。変更の適用は `mapex-dnsmasq` の起動し直しだけ）
 - RA：プレフィックスの変更で mapex が LAN の IF のアドレスを付け替えると、新しい /64 を通知し、古い /64 は非推奨として通知する（testbed で確認）
 - DHCP のリースは `/var/lib/mapex/dnsmasq.leases` に残る（再起動後も残る）
-- chrony：ディストリビューションの `chrony.service` を常に動かしたままにする。`[ntp]` が有効なら、`net up` が設定の断片 `/etc/chrony/conf.d/mapex.conf`（LAN の IF だけで待ち受ける設定、上流の追加）を置いて `chrony.service` を起動し直す（chronyd は設定を読み直す機能を持たないため）。`net down` は断片を消して、もう一度起動し直す。`[ntp]` が無効なら、何も置かず、chrony にも触れない
+- chrony：ディストリビューションの `chrony.service` を常に動かしたままにする。`[ntp]` が有効なら、`net up` が設定の断片 `/etc/chrony/conf.d/mapex.conf`（LAN の IF だけで待ち受ける設定、応答を返す相手の `allow`、上流の追加）を置いて `chrony.service` を起動し直す（chronyd は設定を読み直す機能を持たないため）。`net down` は断片を消して、もう一度起動し直す。`[ntp]` が無効なら、何も置かず、chrony にも触れない
+  - 断片の `allow`（2027-01-01 の変更。testbed で確認。実機に導入済み＝下の「ルーター自身宛ての通信の制限」の「実機への導入（2027-01-01）」）：引数なし（全アドレス）をやめ、IPv4 は、家の LAN のネットワーク、`services` に `ntp` を書いたセグメントのネットワーク、それらの IF の先にある静的経路（`[[routes]]`）の宛先に限定した
+  - IPv6 は、待ち受けの IF を固定している場合だけ応答する（`[lan_ipv6]` が有効なら `allow ::/0`、無効なら `allow fe80::/10`）。LAN の /64 はプレフィックスで決まり、断片を置く時点では分からないので、アドレスでは限定せず、IF の固定（`binddevice`）で限定する
 - `net down` が実行されなかった場合（異常終了、再起動）、断片は残る。次の起動では chrony が断片を読んで LAN の IF で待ち受け、`net up` が断片を書き直す
 
 未実装・未確認:
@@ -384,7 +389,7 @@ WAN のリンク断とプレフィックス（2026-12-31 の追加。Docker の 
 
 ### 家の LAN 以外のセグメント、静的経路、セグメント間の転送（書かなければ、従来と同じ動作）
 
-状態：2026-12-27 に実装した。testbed（`seg-check.sh` 48 項目。veth だけの構成と、実機の X540 のポートを使う 2 構成）で確認した。増設するカードが無いため、増設するポートでは確認していない。
+状態：2026-12-27 に実装した。testbed（`seg-check.sh` 49 項目。veth だけの構成と、実機の X540 のポートを使う 2 構成）で確認した。増設するカードが無いため、増設するポートでは確認していない。
 
 設定（形式と例は [config/mapex.example.toml](../config/mapex.example.toml)）:
 
@@ -420,7 +425,7 @@ WAN のリンク断とプレフィックス（2026-12-31 の追加。Docker の 
 
 - セグメントの間・家の LAN との間で、アドレスが重なる構成は使えない
 - LAN 側のサービスのうち DHCP・RA と、IPv6 の提供は、家の LAN だけである。DNS の中継と NTP は、`services` を書いたセグメントにも提供する（dnsmasq がそのセグメントの IF でも DNS だけ待ち受け、nftables が 53 番・123 番を通す。先のネットワークからのクエリにも応答する）。`services` を書いていない `input = "restricted"` のセグメントからは、ルーターの DNS・NTP に届かない
-- `ntp` を書いたセグメントがある場合、chrony の設定の断片は待ち受けの IF を固定しない（chronyd が固定できる IF は 1 つだけのため）。届く範囲は nftables の制限で決まる（家の LAN、`ntp` を書いたセグメント、`input = "open"` のセグメント）。IF を固定しない状態の実物の chronyd で、家の LAN からは応答があり、WAN 側・管理用の側からは応答が無いことを確認した（testbed の `lan-check.sh`）
+- `ntp` を書いたセグメントがある場合、chrony の設定の断片は待ち受けの IF を固定しない（chronyd が固定できる IF は 1 つだけのため）。届く範囲は、nftables の制限と、断片の `allow` の両方で決まる（2027-01-01 の変更。家の LAN、`ntp` を書いたセグメント、それらの IF の先の静的経路の宛先）。**`input = "open"` のセグメントでも、`services` に `ntp` が無ければ、chronyd は応答しない**（以前は応答していた）。この構成では IPv6 の `allow` を書かないので、**家の LAN の端末への IPv6 での NTP の応答は無くなる**（DHCP で配る NTP サーバーは IPv4 のアドレスで、RA では NTP サーバーを配っていない）。IF を固定しない状態の実物の chronyd で、家の LAN からは応答があり、WAN 側・管理用の側からは応答が無いことを確認した（testbed の `lan-check.sh`。nftables の input の規則を一時的に外しても、管理用の側には応答しない）。セグメントの機器と静的経路の宛先の端末には応答し、設定に無いネットワークの送信元には、経路があって ping が通る状態でも応答しないことも確認した（`seg-check.sh`）
 - 同じ IF から入って同じ IF へ出る転送は、フィルターの対象にしていない（従来どおり通す）
 - `xdp = false` のセグメントと、XDP が通常経路へ渡す通信（断片化など）は、残した 16 ポートを家の LAN と共有する
 - セグメントの IF には、UDP の RSS の設定と LRO の確認を入れていない（LRO は `mapex run` が警告だけ出す）。増設するカードが決まってから対応する
@@ -686,7 +691,7 @@ sudo mapex config rollback
 
 | 変更した節・キー | 起動し直すもの | リンク断 | NAT 表の消去 |
 |---|---|---|---|
-| `[dhcp]`（固定の割り当てを含む）、`[dns] upstream`、`[lan_ipv6] ra` | `mapex-dnsmasq` | 無し | 無し |
+| `[dhcp]`（固定の割り当てを含む）、`[dns] upstream`・`rebind_ok`、`[lan_ipv6] ra` | `mapex-dnsmasq` | 無し | 無し |
 | `[ntp]`、`[syslog]` | 設定の断片を置き直して、サービス（chrony・rsyslog）に読み直させる。mapex の unit は起動し直さない | 無し | 無し |
 | `[dns] enabled`・`use_for_router` | systemd-resolved の断片の置き直し（変わる場合）と、`mapex-dnsmasq` | 無し | 無し |
 | `[snmp] community`・`allow_from` | `mapex-snmpd` | 無し | 無し |
@@ -879,6 +884,17 @@ sudo systemctl enable mapex-console.service
 
 - 確立済みの通信の戻りは、どの IF でも通す。BR とのトンネルの外側のパケットは conntrack の対象にしない
 - 転送：管理用の IF との間、WAN の IF との間（トンネルを通らないもの）は破棄する
+- **トンネルから届く転送（2027-01-01 の追加。testbed で確認。実機に導入済み）**：応答（established・related）だけ通し、それ以外は破棄する（カウンター `forward_tunnel_dropped`）。LAN から始まった通信の戻りは通る
+  - 理由：XDP を載せていないあいだ（`mode = "fallback"`、`mapex run` の停止中・起動の前）に、外から LAN の端末宛てに始まる通信が、通常経路でそのまま転送されていた（セキュリティの点検での指摘）
+  - 確認：testbed の `net-check.sh`（49 項目）で、BR のアドレスを送信元にした IPv4-in-IPv6 の UDP と TCP の SYN が端末に届かず、カウンターに数えられること、LAN から始まった UDP・TCP の戻りは通ることを見た（修正の前は届いていた）
+- **実機への導入（2027-01-01。トンネルから届く転送の制限、DNS リバインディングの対策、chrony の断片の `allow` の限定。1 回の値）**
+  - 実機でのビルドで、単体テスト 197 件が成功した。実行ファイルを更新し、`mapex-net` を起動し直した（ほかの unit も一緒に起動し直る）。家の LAN の端末の IPv4 の通信が止まったのは約 17 秒
+  - 起動し直しの後：6 個の unit（net・run・dhcpcd@・dnsmasq・console・chrony）が active で、失敗した unit は 0
+  - nftables の forward に `forward_tunnel_dropped` の規則が入った（カウンターは 0）
+  - chrony の断片は、`binddevice` と、家の LAN のネットワークの `allow` と、`allow ::/0`（セグメントなし・`[lan_ipv6]` が有効の形）。`chrony.service` は、起動し直しから約 45 秒で上流と同期した（起動し直しの直後は未同期）
+  - dnsmasq の設定に `stop-dns-rebind`・`rebind-localhost-ok` が入った
+  - 端末からの IPv4・IPv6、DNS の解決、家の LAN の端末からの NTP の応答、管理画面の応答を確認した。NAT の破棄（`lan_drop_full_*`・`lan_drop_race`）は 0
+  - 未確認：実回線の上流がプライベートアドレスを答える名前への影響（家の LAN の端末で問題が出たという報告は無い）
 
 ## 9. 未確認・未対応の点
 

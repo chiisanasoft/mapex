@@ -308,7 +308,8 @@ sudo testbed/down.sh          # ポートをホストへ戻す
   - 未実装：DHCPv6 での端末へのアドレスの配布
   - 確認済み（2026-12-31）：`mapex-dnsmasq` の unit の systemd での動作、実機のホストでの `chrony.service` の起動し直しと上流との同期、実回線の上流の DNS（DHCPv6 で受け取れた）、家の LAN の端末からの DNS・NTP
   - 未確認：実際の端末での DHCP の受け取りの詳細、固定の割り当て
-  - testbed では `testbed/lan-check.sh`（70 項目）で確認できる
+  - 2027-01-01 の追加（testbed で確認。実機に導入済み）：DNS リバインディングの対策（上流がプライベートアドレスを答える名前は返さない。例外は `[dns] rebind_ok`）。chrony の断片の `allow` を、全アドレスから、家の LAN・`services` に `ntp` を書いたセグメント・それらの先の静的経路の宛先に限定した
+  - testbed では `testbed/lan-check.sh`（77 項目）で確認できる
 - 家の LAN 以外の LAN 側のセグメント、セグメント間の転送とフィルター、静的経路（2026-12-27 の実装。testbed で確認。増設するカードでは未確認）
   - 設定は `[[segments]]`・`[[routes]]`・`[[forward_rules]]`。書かなければ、従来と同じ動作である。家の LAN（`[roles] lan`）は 1 ポートのまま
   - LAN 側の IF の間の転送は、既定で破棄し（nftables のカウンター `segment_dropped`）、`[[forward_rules]]` を書いた順に評価して通す。セグメントからのルーター自身宛ては、既定では ping だけ通す
@@ -317,7 +318,7 @@ sudo testbed/down.sh          # ポートをホストへ戻す
   - 制限：アドレスが重なる構成は使えない。LAN 側のサービスのうち DHCP・RA と、IPv6 の提供は家の LAN だけ（DNS・NTP は、`[[segments]] services = ["dns", "ntp"]` でセグメントにも提供できる。既定は無し）。同じ IF の中で折り返す転送はフィルターの対象外。セグメントの IF には UDP の RSS の設定を入れていない
   - 性能（計測値。`iommu.passthrough=1`、1 個の CPU。条件は上の「計測結果」）：行き 307.3 万・308.4 万・310.2 万、戻り 328.8 万パケット/秒で、変更の前と同じ範囲だった
   - 未確認：増設するカード（igb・igc）でのネイティブ XDP と、ixgbe との間の REDIRECT
-  - testbed では `testbed/seg-check.sh`（48 項目。veth だけの構成と、実機の物理ポートを使う 2 構成で確認）で確認できる
+  - testbed では `testbed/seg-check.sh`（49 項目。veth だけの構成と、実機の物理ポートを使う 2 構成で確認）で確認できる
   - セグメントのサブネット・静的経路の宛先が、管理用の IF に付いているサブネットと重なる場合は、`net up` がエラーにする（`net plan` でも結果を表示する。管理用の IF にアドレスが無い・読めないときは、警告を出して続ける）
 - 予備の回線への切り替え（2026-12-28 の実装。testbed で確認。実機では未実行。既定は無効）
   - 設定は `[backup]`。書かなければ、従来と同じ動作である。`[datapath] mode = "xdp"` のときだけ使える
@@ -374,7 +375,9 @@ sudo testbed/down.sh          # ポートをホストへ戻す
   - 確認待ちのタイマーは、unit を操作する前に仕掛ける（適用のプロセスが途中で終わっても、元の設定に戻る）。状態と履歴の置き場所は `/etc/mapex/config-state`
   - SSH からの使い方は [deploy.md](deploy.md) §8 の「設定の変更」、仕様は [crates/mapex/systemd/README.md](../crates/mapex/systemd/README.md)。testbed では `testbed/config-check.sh`（74 項目）で確認できる
 - ルーター自身の名前解決（2026-12-28 の実装。既定は無効）：`[dns] use_for_router = true` にすると、`mapex net up` が systemd-resolved の設定の断片を置き、ルーター自身の名前解決も自分の DNS の中継を使う。dnsmasq が動いていないあいだと、プレフィックスの取得の前は解決できない。2026-12-31 の試験接続で、実機の systemd-resolved で断片が働くことを確認した。`/etc/systemd/resolved.conf.d` が無いと `net up` が失敗する問題が見つかり、修正した（`net up` が置き場所を作る。Docker の testbed で確認）
-- testbed では `MAPEX_NET=1 testbed/up.sh` でこの構成になり、`testbed/net-check.sh`（45 項目）で `mapex net` を、`testbed/pd-check.sh`（47 項目）でプレフィックスの取得を確認できる（[testbed/README.md](../testbed/README.md)）
+- トンネルから届く転送の制限（2027-01-01 の追加。testbed で確認。実機に導入済み）：トンネルの IF から入る転送は、応答（established・related）だけ通し、それ以外は破棄する（nftables のカウンター `forward_tunnel_dropped`）。XDP を載せていないあいだ（`mode = "fallback"`、`mapex run` の停止中・起動の前）に、外から LAN の端末宛てに始まる通信が転送されていたため（セキュリティの点検での指摘。`net-check.sh` で再現し、修正の後は届かない）
+  - 実機への導入（2027-01-01。1 回の値。DNS リバインディングの対策と、chrony の断片の `allow` の限定も同時に導入した）：実機でのビルドで単体テスト 197 件が成功し、`mapex-net` を起動し直した。家の LAN の端末の IPv4 の通信が止まったのは約 17 秒。起動し直しの後、unit はすべて active で、forward に `forward_tunnel_dropped` の規則が入り（カウンターは 0）、端末からの IPv4・IPv6・DNS・NTP と管理画面の応答を確認した。詳細は [deploy.md](deploy.md) §8 の「ルーター自身宛ての通信の制限」
+- testbed では `MAPEX_NET=1 testbed/up.sh` でこの構成になり、`testbed/net-check.sh`（49 項目）で `mapex net` を、`testbed/pd-check.sh`（47 項目）でプレフィックスの取得を確認できる（[testbed/README.md](../testbed/README.md)）
 
 プレフィックスの取得（DHCPv6-PD。testbed と、実回線での試験接続で確認）:
 
