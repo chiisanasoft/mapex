@@ -11,6 +11,7 @@
 //!   付け替えると、dnsmasq が追従する。設定ファイルは作り直さない
 //! - DNS の上流（DHCPv6 で受け取った値）は、別のファイル（`servers-file`）に書き、dnsmasq に SIGHUP を送る
 
+use mapex_core::Ipv4Prefix;
 use std::net::{IpAddr, Ipv4Addr};
 use std::path::{Path, PathBuf};
 
@@ -79,6 +80,10 @@ pub struct FileDns {
     /// ルーター自身の名前解決にも、この中継を使うか（既定は false）。true にすると、`mapex net up` が
     /// systemd-resolved の設定の断片を置く
     use_for_router: Option<bool>,
+    /// 上流が、プライベートアドレスを返してよいドメイン（既定は無し）。中継は、上流の応答のうちプライベート
+    /// アドレスを指すものを破棄する（DNS リバインディングの対策）。別の DNS サーバーが LAN の中の名前を
+    /// 答える構成では、そのドメインをここに書く
+    rebind_ok: Option<Vec<String>>,
 }
 
 /// `[ntp]`
@@ -136,6 +141,8 @@ pub struct Dns {
     pub upstream: Vec<IpAddr>,
     /// ルーター自身の名前解決にも使う場合の、中継のアドレス（LAN の IF のアドレス）
     pub router_resolver: Option<Ipv4Addr>,
+    /// 上流がプライベートアドレスを返してよいドメイン
+    pub rebind_ok: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -164,6 +171,13 @@ pub struct LanServices {
     pub dns_segment_ifaces: Vec<String>,
     /// 時刻を提供するセグメントがあるか（`[[segments]] services` の ntp）
     pub ntp_segments: bool,
+    /// NTP の応答を返す相手（IPv4 のネットワーク）：家の LAN、`services` に ntp を書いたセグメント、
+    /// それらの IF の先にある静的経路の宛先
+    pub ntp_allow: Vec<Ipv4Prefix>,
+    /// 家の LAN のネットワークが分かっている（`[lan] address` がある）
+    pub lan_known: bool,
+    /// LAN 側へ IPv6 を提供する（`[lan_ipv6]`）
+    pub lan_ipv6: bool,
 }
 
 impl Default for LanServices {
@@ -188,6 +202,9 @@ impl Default for LanServices {
                 .collect(),
             dns_segment_ifaces: Vec::new(),
             ntp_segments: false,
+            ntp_allow: Vec::new(),
+            lan_known: false,
+            lan_ipv6: false,
         }
     }
 }
@@ -291,9 +308,14 @@ impl LanServices {
                         .map_err(|_| anyhow!("[dns] upstream の \"{s}\" を読めない（IP アドレス）"))
                 })
                 .collect::<anyhow::Result<Vec<_>>>()?;
+            let rebind_ok = dns.rebind_ok.unwrap_or_default();
+            for d in &rebind_ok {
+                check_token("[dns] rebind_ok", d)?;
+            }
             out.dns = Some(Dns {
                 upstream,
                 router_resolver: dns.use_for_router.unwrap_or(false).then_some(lan_addr),
+                rebind_ok,
             });
         }
 
@@ -419,13 +441,40 @@ impl LanServices {
                 serve_lan: ntp.serve_lan.unwrap_or(true),
                 serve_unsynced: ntp.serve_unsynced.unwrap_or(false),
             });
+            // NTP の応答を返す相手（家の LAN。セグメントと静的経路の宛先は set_segments が足す）
+            if let Some((addr, len)) = lan {
+                out.ntp_allow.push(crate::segments::network_of(addr, len));
+                out.lan_known = true;
+            }
+            out.lan_ipv6 = lan_ipv6;
         }
         Ok(out)
     }
 
     /// dnsmasq を動かす必要があるか。
     /// `[[segments]] services` を反映する。提供するサービスが有効でなければエラー。
-    pub fn set_segments(&mut self, segments: &[crate::segments::Segment]) -> anyhow::Result<()> {
+    ///
+    /// `routes` と `lan_iface` は、NTP の応答を返す相手を決めるのに使う（家の LAN の IF と、`services` に ntp を
+    /// 書いたセグメントの IF の先にある静的経路の宛先）。
+    pub fn set_segments(
+        &mut self,
+        segments: &[crate::segments::Segment],
+        routes: &[crate::segments::Route],
+        lan_iface: &str,
+    ) -> anyhow::Result<()> {
+        if self.ntp.as_ref().is_some_and(|n| n.serve_lan) {
+            let mut ntp_ifaces = vec![lan_iface];
+            for seg in segments.iter().filter(|g| g.ntp) {
+                ntp_ifaces.push(&seg.iface);
+                self.ntp_allow.push(seg.network());
+            }
+            for route in routes {
+                if ntp_ifaces.contains(&route.iface.as_str()) && !self.ntp_allow.contains(&route.to)
+                {
+                    self.ntp_allow.push(route.to);
+                }
+            }
+        }
         for seg in segments {
             if seg.dns && self.dns.is_none() {
                 bail!(
@@ -485,12 +534,20 @@ impl LanServices {
         // 記録は標準エラー出力へ（unit では journal に入る）
         line("log-facility=-".into());
         match &self.dns {
-            Some(_) => {
+            Some(dns) => {
                 // 上流は servers-file だけから読む（/etc/resolv.conf は読まない）。SIGHUP で読み直す
                 line("no-resolv".into());
                 line(format!("servers-file={}", self.dnsmasq_servers().display()));
                 line("domain-needed".into());
                 line("bogus-priv".into());
+                // DNS リバインディングの対策：上流の応答のうち、プライベートアドレスを指すものを破棄する
+                // （127.0.0.0/8 は通す。ブロックリストの応答に使われるため）。LAN の端末の名前（DHCP の
+                // 割り当て、local=/<domain>/）は dnsmasq 自身が答えるので、対象にならない
+                line("stop-dns-rebind".into());
+                line("rebind-localhost-ok".into());
+                for d in &dns.rebind_ok {
+                    line(format!("rebind-domain-ok=/{d}/"));
+                }
             }
             None => line("port=0".into()),
         }
@@ -589,13 +646,32 @@ impl LanServices {
         if ntp.serve_lan {
             // NTP の待ち受けを LAN の IF だけにする（上流との通信には影響しない）。IF が無い場合、
             // chronyd は待ち受けを開けないだけで、時刻合わせは続ける
+            // 応答を返す相手は、家の LAN、services に ntp を書いたセグメント、それらの先の静的経路の宛先だけに
+            // する（引数なしの allow＝全アドレスにはしない。nftables の制限が外れた場合にも、外へ応答しないため）
             if self.ntp_segments {
                 // セグメントへも提供する場合：chronyd が待ち受けを固定できる IF は 1 つだけなので、固定しない。
-                // 届く範囲は、ルーター自身宛ての通信の制限（nftables）で決まる：家の LAN、services に ntp を
-                // 書いたセグメント、input = "open" のセグメント。WAN・管理用・予備の回線の IF からは届かない
-                s.push_str("allow\n");
+                // IPv6 では応答しない（セグメントは IPv4 だけで、IF を固定しない状態で IPv6 の相手を限定できないため）
             } else {
-                s.push_str(&format!("binddevice {lan_iface}\nallow\n"));
+                s.push_str(&format!("binddevice {lan_iface}\n"));
+            }
+            if self.ntp_segments || self.lan_known {
+                for net in &self.ntp_allow {
+                    s.push_str(&format!("allow {net}\n"));
+                }
+            } else {
+                // [lan] address が無い（LAN の IF のアドレスを mapex が付けていない）：ネットワークが分からないので、
+                // LAN の IF に固定した上で、相手を限定しない
+                s.push_str("allow 0.0.0.0/0\n");
+            }
+            if !self.ntp_segments {
+                // IPv6：LAN の IF に固定しているので、届くのは LAN の端末だけ。リンクローカルと、[lan_ipv6] が
+                // 有効なら LAN の /64 の端末（/64 はプレフィックスで決まり、断片を置く時点では分からないので、
+                // アドレスでは限定しない）
+                s.push_str(if self.lan_ipv6 {
+                    "allow ::/0\n"
+                } else {
+                    "allow fe80::/10\n"
+                });
             }
             if ntp.serve_unsynced {
                 s.push_str("local stratum 10\n");
@@ -768,6 +844,8 @@ range_end = "192.168.1.199"
             "bind-dynamic",
             "no-resolv",
             "servers-file=/run/mapex-dnsmasq/servers",
+            "stop-dns-rebind",
+            "rebind-localhost-ok",
             "dhcp-range=192.168.1.100,192.168.1.199,255.255.255.0,3600s",
             "dhcp-option=option:router,192.168.1.1",
             "dhcp-option=option:dns-server,192.168.1.1",
@@ -842,6 +920,54 @@ range_end = "192.168.1.199"
     }
 
     #[test]
+    fn dns_rebind_protection() {
+        // 既定：上流の応答のうち、プライベートアドレスを指すものを破棄する。例外のドメインは無い
+        let sv = LanServices::resolve(
+            None,
+            Some(dns("enabled = true")),
+            None,
+            None,
+            LAN,
+            false,
+            false,
+        )
+        .unwrap();
+        let conf = sv.dnsmasq_config("lan0", None);
+        assert!(
+            conf.contains("stop-dns-rebind\nrebind-localhost-ok\n"),
+            "{conf}"
+        );
+        assert!(!conf.contains("rebind-domain-ok"), "{conf}");
+        // [dns] rebind_ok：そのドメインは、プライベートアドレスの応答を通す
+        let sv = LanServices::resolve(
+            None,
+            Some(dns(
+                "enabled = true\nrebind_ok = [\"corp.example\", \"nas.example\"]",
+            )),
+            None,
+            None,
+            LAN,
+            false,
+            false,
+        )
+        .unwrap();
+        let conf = sv.dnsmasq_config("lan0", None);
+        assert!(
+            conf.contains("rebind-domain-ok=/corp.example/\nrebind-domain-ok=/nas.example/\n"),
+            "{conf}"
+        );
+        // 設定の行を足せる文字は通さない
+        for bad in ["a/b", "a\\nstop", "", "a b"] {
+            let text = format!("enabled = true\nrebind_ok = [\"{bad}\"]");
+            assert!(
+                LanServices::resolve(None, Some(dns(&text)), None, None, LAN, false, false)
+                    .is_err(),
+                "{bad:?}"
+            );
+        }
+    }
+
+    #[test]
     fn chrony_fragment_variants() {
         let frag = |text: &str| {
             let sv =
@@ -851,7 +977,10 @@ range_end = "192.168.1.199"
         assert_eq!(frag("enabled = false"), None);
         let f = frag("enabled = true").unwrap();
         let lines: Vec<&str> = f.lines().filter(|l| !l.starts_with('#')).collect();
-        assert_eq!(lines, ["binddevice lan0", "allow"]);
+        assert_eq!(
+            lines,
+            ["binddevice lan0", "allow 192.168.1.0/24", "allow fe80::/10"]
+        );
         let f =
             frag("enabled = true\nservers = [\"192.0.2.123\", \"ntp.example\"]\nserve_lan = false")
                 .unwrap();
@@ -864,7 +993,43 @@ range_end = "192.168.1.199"
             ]
         );
         let f = frag("enabled = true\nserve_unsynced = true").unwrap();
-        assert!(f.ends_with("binddevice lan0\nallow\nlocal stratum 10\n"));
+        assert!(f.ends_with(
+            "binddevice lan0\nallow 192.168.1.0/24\nallow fe80::/10\nlocal stratum 10\n"
+        ));
+        // 引数なしの allow（全アドレス）は書かない
+        assert!(!f.lines().any(|l| l == "allow"));
+        // [lan_ipv6] が有効：LAN の IF に固定した上で、IPv6 は限定しない
+        let sv = LanServices::resolve(
+            None,
+            None,
+            Some(ntp("enabled = true")),
+            None,
+            LAN,
+            true,
+            false,
+        )
+        .unwrap();
+        let f = sv.chrony_fragment_content("lan0").unwrap();
+        assert!(
+            f.ends_with("binddevice lan0\nallow 192.168.1.0/24\nallow ::/0\n"),
+            "{f}"
+        );
+        // [lan] address が無い：LAN の IF に固定して、相手を限定しない
+        let sv = LanServices::resolve(
+            None,
+            None,
+            Some(ntp("enabled = true")),
+            None,
+            None,
+            false,
+            false,
+        )
+        .unwrap();
+        let f = sv.chrony_fragment_content("lan0").unwrap();
+        assert!(
+            f.ends_with("binddevice lan0\nallow 0.0.0.0/0\nallow fe80::/10\n"),
+            "{f}"
+        );
         let sv = LanServices::default();
         assert_eq!(
             sv.chrony_fragment,

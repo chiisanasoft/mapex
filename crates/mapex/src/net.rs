@@ -268,6 +268,7 @@ pub fn fw_ruleset(settings: &Settings, br: Ipv6Addr) -> String {
     let _ = writeln!(s, "    counter tunnel_dropped {{ }}");
     let _ = writeln!(s, "    counter mgmt_dropped {{ }}");
     let _ = writeln!(s, "    counter forward_dropped {{ }}");
+    let _ = writeln!(s, "    counter forward_tunnel_dropped {{ }}");
     let segs = &settings.segments.segments;
     if !segs.is_empty() {
         let _ = writeln!(s, "    counter segment_dropped {{ }}");
@@ -467,6 +468,17 @@ pub fn fw_ruleset(settings: &Settings, br: Ipv6Addr) -> String {
             }
         }
     }
+    // トンネルから届いて転送されるのは、LAN 側から始まった通信の戻り（と、それに関係する ICMP のエラー）だけ。
+    // 外から LAN 側のアドレス宛てに始まる通信は破棄する（XDP を載せていないあいだは、BR のアドレスを送信元にした
+    // IPv4-in-IPv6 の内側のパケットが、そのまま通常経路の転送に届くため）
+    let _ = writeln!(
+        s,
+        "        iifname \"{tun}\" ct state established,related accept"
+    );
+    let _ = writeln!(
+        s,
+        "        iifname \"{tun}\" counter name forward_tunnel_dropped drop"
+    );
     let _ = writeln!(s, "    }}");
     if !segs.is_empty() {
         // 既定は破棄。許可は [[forward_rules]] に書いた順に評価する。応答は常に通す
@@ -2231,6 +2243,19 @@ mode = "xdp"
             .to_string();
         assert!(!in_wan.contains("dport 22"), "{in_wan}");
         assert!(fw.contains("oifname { \"mgmt0\" } counter name forward_dropped drop"));
+        // トンネルから届く転送は、応答だけ通す（forward のチェーンの最後の 2 行）
+        let forward = fw.split("chain forward {").nth(1).unwrap();
+        let forward = forward.split("\n    }").next().unwrap();
+        let lines: Vec<&str> = forward.lines().map(str::trim).collect();
+        assert_eq!(
+            &lines[lines.len() - 2..],
+            [
+                "iifname \"map0\" ct state established,related accept",
+                "iifname \"map0\" counter name forward_tunnel_dropped drop",
+            ],
+            "{forward}"
+        );
+        assert!(fw.contains("counter forward_tunnel_dropped { }"));
         // 管理用の IF が無い設定では、そのチェーンとルールを出さない
         let (s, p) = settings(|t| {
             t.replace(
@@ -2341,7 +2366,10 @@ mode = "xdp"
             panic!("最後の手順が File でない: {:?}", steps.last());
         };
         assert_eq!(path, Path::new("/etc/chrony/conf.d/mapex.conf"));
-        assert!(content.contains("binddevice lan0\nallow\n"));
+        assert!(
+            content.contains("binddevice lan0\nallow 192.168.1.0/24\n"),
+            "{content}"
+        );
         assert_eq!(reload.join(" "), "systemctl try-restart chrony.service");
     }
 
@@ -2498,8 +2526,16 @@ dport = [22]
             "{conf}"
         );
         let frag = sv.chrony_fragment_content("lan0").unwrap();
+        // 待ち受けの IF は固定しない。応答を返す相手は、家の LAN とそのセグメント（と、その先の静的経路の宛先）だけ
+        let allow: Vec<&str> = frag.lines().filter(|l| l.starts_with("allow")).collect();
         assert!(
-            !frag.contains("binddevice") && frag.lines().any(|l| l == "allow"),
+            !frag.contains("binddevice") && allow.len() >= 2 && allow[0] == "allow 192.168.1.0/24",
+            "{frag}"
+        );
+        assert!(
+            allow
+                .iter()
+                .all(|l| l.starts_with("allow ") && !l.contains(':') && !l.ends_with("/0")),
             "{frag}"
         );
 

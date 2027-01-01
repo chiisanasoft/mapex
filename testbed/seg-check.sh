@@ -41,6 +41,15 @@ is_phys "$NS_ROUTER" "$ROUTER_LAN_IF" && LAN_PHYS=1
 is_phys "$NS_ROUTER" "$ROUTER_WAN_IF" && WAN_PHYS=1
 FAR_DROP=${SEG_FAR_ADDR2%.*}.99
 
+# 確認用の chronyd のファイル（chronyd のディレクトリを SVC_DIR の外にした場合は、このスクリプトが作ったファイルだけを消す）
+CHRONY_FILES="mapex-testbed.conf mapex-testbed-fragment.conf mapex-testbed.pid mapex-testbed.sock"
+# chronyd の allow に無い送信元として使うアドレス（設定のどのネットワークにも入らないもの）
+NTP_OTHER_ADDR=172.16.99.9
+case "$SVC_CHRONY_DIR" in "$SVC_DIR"/*) ;; *)
+    for f in $CHRONY_FILES; do
+        [ -e "$SVC_CHRONY_DIR/$f" ] && die "$SVC_CHRONY_DIR/$f が既にあります（前回の確認の残り。内容を確認して消してください）"
+    done ;;
+esac
 stop_run() {
     [ -n "$RUN_PID" ] || return 0
     kill "$RUN_PID" 2>/dev/null; wait "$RUN_PID" 2>/dev/null; RUN_PID=
@@ -56,6 +65,8 @@ cleanup() {
     ip netns pids "$NS_SEG" 2>/dev/null | xargs -r kill 2>/dev/null
     ip netns del "$NS_SEG" 2>/dev/null
     rm -rf "$SVC_DIR"
+    case "$SVC_CHRONY_DIR" in "$SVC_DIR"/*) ;; *) for f in $CHRONY_FILES; do rm -f "${SVC_CHRONY_DIR:?}/${f:?}"; done ;; esac
+    case "$SVC_CHRONY_DRIFT" in "$SVC_DIR"/*) ;; *) rm -f "${SVC_CHRONY_DRIFT:?}" ;; esac
     NET_SEG=0 NET_SVC=0 NET_SEG_SERVICES= net_up fallback >/dev/null 2>&1 || echo "警告: net up fallback に失敗しました" >&2
     rm -rf "$TMP"
     testbed_exit_guard
@@ -238,22 +249,50 @@ export NET_SVC=1 NET_SEG_SERVICES='"dns", "ntp"'
 mkdir -p "$SVC_CHRONY_DIR"
 if net_up xdp >"$TMP/up-svc.log" 2>&1 && M svc gen dnsmasq --config "$NET_CONFIG" >"$TMP/gen.log" 2>&1; then
     grep -qx "interface=$ROUTER_SEG_IF" "$SVC_DIR/dnsmasq/dnsmasq.conf" && grep -qx "no-dhcp-interface=$ROUTER_SEG_IF" "$SVC_DIR/dnsmasq/dnsmasq.conf" &&
-        ! grep -q binddevice "$SVC_CHRONY_FRAGMENT" && grep -qx allow "$SVC_CHRONY_FRAGMENT" &&
-        ok "dnsmasq の設定にセグメントの IF が入り（DHCP は除く）、chrony の断片は待ち受けの IF を固定しない" ||
+        ! grep -q binddevice "$SVC_CHRONY_FRAGMENT" && ! grep -qx 'allow\|allow .*/0\|allow .*:.*' "$SVC_CHRONY_FRAGMENT" &&
+        [ "$(grep '^allow' "$SVC_CHRONY_FRAGMENT" | tr '\n' ';')" = "allow ${ROUTER_LAN_ADDR%.*}.0/$LAN_PLEN;allow ${SEG_ROUTER_ADDR%.*}.0/$SEG_PLEN;allow $SEG_FAR_NET;allow $SEG_FAR_NET2;" ] &&
+        ok "dnsmasq の設定にセグメントの IF が入り（DHCP は除く）、chrony の断片は待ち受けの IF を固定せず、allow は家の LAN・セグメント・その先の静的経路の宛先だけ" ||
         ng "生成した設定" "$(grep -n interface "$SVC_DIR/dnsmasq/dnsmasq.conf"; cat "$SVC_CHRONY_FRAGMENT")"
 else ng "net up・svc gen（services）" "$(cat "$TMP/up-svc.log" "$TMP/gen.log" 2>/dev/null | tail -5)"; fi
 start_run
 ip netns exec "$NS_ROUTER" dnsmasq -k --conf-file="$SVC_DIR/dnsmasq/dnsmasq.conf" >"$TMP/dnsmasq.log" 2>&1 &
 DNSMASQ_PID=$!; PIDS+=($!)
 wait_for 5 test -s "$SVC_DIR/dnsmasq/dnsmasq.pid" || ng "dnsmasq が起動しない" "$(tail -5 "$TMP/dnsmasq.log")"
-# NTP は、chronyd の代わりに、同じポートで応答するサーバーを置く（通すかどうかを見る。chronyd での確認は lan-check.sh）
-serve "$NS_ROUTER" "$SEG_ROUTER_ADDR" udp 123
-sleep 0.5
+# 確認用の chronyd（-x：時計を変更しない）。testbed 用の最小の設定が、net up の置いた断片を読む（lan-check.sh と同じ）
+case "$SVC_CHRONY_DIR" in "$SVC_DIR"/*) chown _chrony "$SVC_CHRONY_DIR"; chmod 750 "$SVC_CHRONY_DIR" ;; esac
+cat >"$SVC_CHRONY_DIR/mapex-testbed.conf" <<EOF
+driftfile $SVC_CHRONY_DRIFT
+pidfile $SVC_CHRONY_DIR/mapex-testbed.pid
+bindcmdaddress $SVC_CHRONY_DIR/mapex-testbed.sock
+cmdport 0
+include $SVC_CHRONY_FRAGMENT
+EOF
+ip netns exec "$NS_ROUTER" chronyd -d -x -f "$SVC_CHRONY_DIR/mapex-testbed.conf" >"$TMP/chrony.log" 2>&1 &
+CHRONY_PID=$!; PIDS+=($!)
+ntp_listen() { R ss -lnuH | awk '$4 ~ /:123$/' | grep -q .; }
+wait_for 5 ntp_listen || ng "chronyd が起動しない" "$(tail -5 "$TMP/chrony.log")"
+ntp_from() { # <送信元のアドレス>：mx-seg から、ルーターのセグメント側のアドレスの NTP へ
+    S python3 -c 'import socket, sys
+s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); s.settimeout(2); s.bind((sys.argv[1], 0))
+s.sendto(bytes([0x23]) + bytes(47), (sys.argv[2], 123))
+d, _ = s.recvfrom(256)
+sys.exit(0 if len(d) >= 48 and d[0] & 7 == 4 else 1)' "$1" "$SEG_ROUTER_ADDR" 2>/dev/null
+}
 # 上流の無い設定なので、DNS の応答は拒否（rcode=5）。応答が返ること（届いていること）を見る
 r=$(S python3 "$TESTBED_DIR/tools/lanprobe.py" dns "$SEG_ROUTER_ADDR" seg.example.test A 2>&1)
 echo "$r" | grep -q 'rcode=5' && tcp "$NS_SEG" "$SEG_FAR_ADDR" "$SEG_ROUTER_ADDR" 53 && ok "セグメントから、ルーターの DNS に届く（UDP・TCP の 53 番。先のネットワークの端末からも）" || ng "セグメントからの DNS" "$r / $(tail -3 "$TMP/dnsmasq.log")"
-seen=$(udp "$NS_SEG" "$SEG_FAR_ADDR" "$SEG_ROUTER_ADDR" 123)
-[ "${seen%%:*}" = "$SEG_FAR_ADDR" ] && ok "セグメントから、ルーターの NTP の番号（UDP 123）に届く" || ng "セグメントからの NTP" "seen=$seen"
+ntp_from "$SEG_PEER_ADDR" && ntp_from "$SEG_FAR_ADDR" && ntp_from "$SEG_FAR_ADDR2" &&
+    ok "セグメントから、chronyd の NTP の応答がある（セグメントの機器と、先のネットワーク＝静的経路の宛先の端末から）" || ng "セグメントからの NTP" "$(tail -3 "$TMP/chrony.log")"
+# allow に無い送信元：設定に無いネットワークのアドレスを mx-seg に足し、ルーターには戻りの経路だけ入れる
+# （nftables は、セグメントの IF からの NTP を送信元に関係なく通す。応答しないのは chronyd の allow による）
+S ip addr add "$NTP_OTHER_ADDR/32" dev lo
+R ip route add "$NTP_OTHER_ADDR/32" via "$SEG_PEER_ADDR" dev "$ROUTER_SEG_IF"
+d0=$(fw_counter segment_input_dropped)
+if S ping -c 1 -W 2 -I "$NTP_OTHER_ADDR" "$SEG_ROUTER_ADDR" >/dev/null 2>&1 && ! ntp_from "$NTP_OTHER_ADDR" && [ "$(fw_counter segment_input_dropped)" = "$d0" ]; then
+    ok "allow に無い送信元（経路はあり、ping は通る）には、chronyd は応答しない（nftables では破棄していない）"
+else ng "allow に無い送信元" "segment_input_dropped $d0 -> $(fw_counter segment_input_dropped)"; fi
+R ip route del "$NTP_OTHER_ADDR/32" 2>/dev/null; S ip addr del "$NTP_OTHER_ADDR/32" dev lo 2>/dev/null
+kill "$CHRONY_PID" 2>/dev/null; wait "$CHRONY_PID" 2>/dev/null
 expect_fail "セグメントからの DHCP の要求には、応答しない" S python3 "$TESTBED_DIR/tools/lanprobe.py" dhcp "$SEG_HOST_IF"
 expect_fail "サービス以外（TCP 8093）は、破棄のまま" tcp "$NS_SEG" - "$SEG_ROUTER_ADDR" 8093
 kill "$DNSMASQ_PID" 2>/dev/null; wait "$DNSMASQ_PID" 2>/dev/null
@@ -299,4 +338,4 @@ else ng "net down" "$(cat "$TMP/down3.log")"; fi
 
 echo
 echo "結果: PASS $PASS / FAIL $FAIL"
-testbed_finish "$PASS" "$FAIL" 48
+testbed_finish "$PASS" "$FAIL" 49

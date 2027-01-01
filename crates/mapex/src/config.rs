@@ -719,7 +719,7 @@ impl Settings {
             lan_ipv6_subnet.is_some(),
             lan6_ra,
         )?;
-        lan_services.set_segments(&segments.segments)?;
+        lan_services.set_segments(&segments.segments, &segments.routes, &lan_iface)?;
 
         // ポート開放の端末を置けるネットワーク：家の LAN と、XDP で転送するセグメント
         let mut pf_nets = Vec::new();

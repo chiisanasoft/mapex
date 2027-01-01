@@ -272,6 +272,9 @@ name = "fixed"
 [dns]
 enabled = true
 $use_for_router
+# testbed の上流は、ドキュメント用のアドレスを答える。dnsmasq の DNS リバインディングの対策（stop-dns-rebind）は
+# ドキュメント用のアドレスもプライベートとして扱うので、確認用の名前のドメインを例外にする
+rebind_ok = ["mapex-test.example"]
 
 [ntp]
 enabled = true
@@ -374,7 +377,7 @@ recover_count = 2
 state = "$NET_BACKUP_STATE"
 EOF
         if [ -n "${NET_DNS_DIR:-}" ]; then
-            printf '\n[dns]\nenabled = true\n\n[services]\ndnsmasq_dir = "%s"\nlease_file = "%s/leases"\n' "$NET_DNS_DIR" "$NET_DNS_DIR" >>"$NET_CONFIG"
+            printf '\n[dns]\nenabled = true\nrebind_ok = ["mapex-test.example"]\n\n[services]\ndnsmasq_dir = "%s"\nlease_file = "%s/leases"\n' "$NET_DNS_DIR" "$NET_DNS_DIR" >>"$NET_CONFIG"
         fi
     fi
     chmod 600 "$NET_CONFIG"

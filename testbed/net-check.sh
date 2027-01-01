@@ -136,6 +136,29 @@ expect_ok "WAN 側の近隣探索と、BR とのトンネルは通る（lan -> i
 before=$(fw_counter tunnel_dropped)
 expect_fail "inet -> 共有 IPv4 の残したポート（$kernel_first）：外から始まる TCP は破棄" tcp "$NS_INET" "$CE_IPV4" "$kernel_first"
 [ $(($(fw_counter tunnel_dropped) - before)) -ge 1 ] && ok "トンネルから届いたルーター自身宛ての通信の破棄を数えている（tunnel_dropped +$(($(fw_counter tunnel_dropped) - before))）" || ng "tunnel_dropped が増えない（BR から届いていない可能性）" "$(fw_counter tunnel_dropped)"
+# トンネル経由（IPv4）：外から、LAN の端末のアドレス宛てに始まる通信（BR のアドレスを送信元にした IPv4-in-IPv6 を、
+# mx-ngn から直接送り込む。内側の宛先は LAN の端末）。XDP を載せていない状態では、通常経路の転送に届く
+ip netns exec "$NS_LAN" python3 -c 'import socket, sys
+s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); s.bind((sys.argv[1], 9999))
+while True: print(s.recvfrom(256)[0].decode(), flush=True)' "$LAN_HOST_ADDR" >"$TMP/lan-udp.txt" 2>&1 &
+PIDS+=($!); sleep 0.3
+before=$(fw_counter forward_tunnel_dropped)
+nsx "$NS_NGN" python3 "$TESTBED_DIR/tools/inject.py" "$BR_ADDR" "$CE_ADDR" "$INET_HOST_ADDR" "$LAN_HOST_ADDR" 9999 40000 from-outside
+nsx "$NS_NGN" python3 "$TESTBED_DIR/tools/inject.py" "$BR_ADDR" "$CE_ADDR" "$INET_HOST_ADDR" "$LAN_HOST_ADDR" 9999 40000 x tcp-syn
+sleep 0.5
+if grep -q from-outside "$TMP/lan-udp.txt"; then ng "トンネルから LAN の端末宛てに始まる通信が、端末に届いた" "$(cat "$TMP/lan-udp.txt")"
+else ok "トンネルから LAN の端末宛てに始まる通信は、端末に届かない"; fi
+[ $(($(fw_counter forward_tunnel_dropped) - ${before:-0})) -eq 2 ] && ok "トンネルからの新しい通信の転送の破棄を数えている（forward_tunnel_dropped +2）" ||
+    ng "forward_tunnel_dropped" "前 ${before:-なし} 後 $(fw_counter forward_tunnel_dropped)"
+# LAN から始まった通信の戻りは、引き続き通る（UDP の往復と、TCP）
+ip netns exec "$NS_INET" python3 -c 'import socket, sys
+s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); s.bind((sys.argv[1], 7077))
+while True:
+    d, p = s.recvfrom(256); s.sendto(d, p)' "$INET_HOST_ADDR" >/dev/null 2>&1 &
+PIDS+=($!); sleep 0.3
+expect_ok "LAN から始まった UDP の戻りは通る" nsx "$NS_LAN" python3 -c 'import socket, sys
+s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); s.settimeout(2); s.sendto(b"x", (sys.argv[1], 7077)); s.recvfrom(64)' "$INET_HOST_ADDR"
+expect_ok "LAN から始まった TCP は通る" tcp "$NS_LAN" "$INET_HOST_ADDR" 8088
 # 転送の制限
 before=$(fw_counter forward_dropped)
 expect_fail "mgmt -> inet：管理用の IF からの転送は破棄" nsx "$NS_MGMT" ping -c 1 -W 1 "$INET_HOST_ADDR"
@@ -207,4 +230,4 @@ snapshot "$TMP/s11"
 if cmp -s "$TMP/s9" "$TMP/s11"; then ok "net down の後、net up の前と同じ状態"; else ng "net down の後の状態が違う" "$(diff "$TMP/s9" "$TMP/s11")"; fi
 
 echo "結果: PASS $PASS / FAIL $FAIL"
-testbed_finish "$PASS" "$FAIL" 45
+testbed_finish "$PASS" "$FAIL" 49

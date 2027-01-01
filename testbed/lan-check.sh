@@ -54,6 +54,11 @@ NEW_ROUTER6=$(v6 "$NEW_PREFIX" "$LAN6_SUBNET_ID" 1)
 LAN3=${ROUTER_LAN_ADDR%.*}
 # 試験用の名前と、上流の DNS サーバー（1 つ目は mx-inet、2 つ目は mx-br。2 つ目は、プレフィックスの変更のときに切り替える先）
 NAME=www.mapex-test.example
+# 上流がプライベートアドレス（LAN の中のアドレス）を答える名前と、127.0.0.1 を答える名前（DNS リバインディングの対策の確認）
+REBIND_NAME=rebind.rebind-test.example
+LOCALHOST_NAME=blocked.rebind-test.example
+# 例外のドメイン（[dns] rebind_ok）の名前：プライベートアドレスの応答も返す
+REBIND_OK_NAME=nas.mapex-test.example
 DNS_UP=$INET6_HOST_ADDR
 DNS_UP2=$BR_INET6_ADDR
 P() { M prefix "$@" --config "$NET_CONFIG" --net-state "$NET_STATE"; }
@@ -127,13 +132,14 @@ case "$SVC_CHRONY_DIR" in "$SVC_DIR"/*) mkdir -p "$SVC_CHRONY_DIR"; chown _chron
 if net_up xdp >"$TMP/up.log" 2>&1; then ok "net up（[lan_ipv6]・[dhcp]・[dns]・[ntp] を有効にした設定）"; else ng "net up" "$(cat "$TMP/up.log")"; fi
 M svc needed dnsmasq --config "$NET_CONFIG" && ok "svc needed dnsmasq が 0 を返す" || ng "svc needed"
 frag=$(grep -v '^#' "$SVC_CHRONY_FRAGMENT" 2>&1 | tr '\n' ';')
-[ "$frag" = "server $INET_HOST_ADDR iburst;binddevice $ROUTER_LAN_IF;allow;local stratum 10;" ] && ok "net up が chrony の設定の断片を置く（上流の追加、LAN の IF だけの待ち受け、allow）" || ng "chrony の断片" "$frag"
+[ "$frag" = "server $INET_HOST_ADDR iburst;binddevice $ROUTER_LAN_IF;allow $LAN3.0/$LAN_PLEN;allow ::/0;local stratum 10;" ] && ok "net up が chrony の設定の断片を置く（上流の追加、LAN の IF だけの待ち受け、応答する相手は LAN のネットワークと、LAN の IF の IPv6）" || ng "chrony の断片" "$frag"
 rfrag=$(grep -v '^#' "$SVC_RESOLVED_FRAGMENT" 2>&1 | tr '\n' ';')
 [ "$rfrag" = "[Resolve];DNS=$ROUTER_LAN_ADDR;Domains=~.;" ] && ok "net up が systemd-resolved の設定の断片を置く（置き場所のディレクトリが無ければ作る。[dns] use_for_router。上流は自分の DNS の中継、Domains=~.）" || ng "systemd-resolved の断片" "$rfrag"
 M svc plan --config "$NET_CONFIG" >"$TMP/plan.log" 2>&1
 [ ! -e "$SVC_DIR/dnsmasq" ] && grep -q "^dhcp-range=$LAN3.100,$LAN3.150,255.255.255.0,600s" "$TMP/plan.log" && ok "svc plan は内容を表示し、何も書かない" || ng "svc plan" "$(head -20 "$TMP/plan.log")"
 # 試験用の上流の DNS サーバー（mx-inet と mx-br）
-ip netns exec "$NS_INET" python3 "$PROBE" dns-serve "$DNS_UP" "$NAME=A:$INET_HOST_ADDR" "$NAME=AAAA:$INET6_HOST_ADDR" >"$TMP/dns1.log" 2>&1 & PIDS+=($!)
+ip netns exec "$NS_INET" python3 "$PROBE" dns-serve "$DNS_UP" "$NAME=A:$INET_HOST_ADDR" "$NAME=AAAA:$INET6_HOST_ADDR" \
+    "$REBIND_NAME=A:$LAN3.77" "$LOCALHOST_NAME=A:127.0.0.1" "$REBIND_OK_NAME=A:$LAN3.78" >"$TMP/dns1.log" 2>&1 & PIDS+=($!)
 ip netns exec "$NS_BR" python3 "$PROBE" dns-serve "$DNS_UP2" "$NAME=A:$INET_HOST_ADDR" "$NAME=AAAA:$INET6_HOST_ADDR" >"$TMP/dns2.log" 2>&1 & PIDS+=($!)
 ip netns exec "$NS_INET" python3 "$TESTBED_DIR/tools/v6probe.py" serve 8090 >"$TMP/srv-inet.log" 2>&1 & PIDS+=($!)
 ip netns exec "$NS_INET" python3 -m http.server 8088 --bind "$INET_HOST_ADDR" >/dev/null 2>&1 & PIDS+=($!)
@@ -188,6 +194,8 @@ chmod 755 "$TMP/lan-hook"
 cat >"$TMP/lan-dhcpcd.conf" <<EOF
 allowinterfaces $LAN_HOST_IF
 nohook resolv.conf, hostname
+# DHCP で名前を送る（ルーターの DNS が、LAN の端末の名前を答えることの確認に使う）
+hostname lanhost
 script $TMP/lan-hook
 noipv4ll
 slaac hwaddr
@@ -254,6 +262,16 @@ rr=$(R python3 "$PROBE" dns "$ROUTER_LAN_ADDR" "$NAME" A 2>&1)
 [ "$rr" = "$INET_HOST_ADDR" ] && ok "ルーター自身からも、LAN 側のアドレスの DNS で名前解決できる" || ng "ルーター自身からの名前解決" "$rr"
 grep -q "query from $CE_ADDR $NAME A" "$TMP/dns1.log" && ok "上流へのクエリの送信元は CE アドレス（$CE_ADDR）" || ng "上流へのクエリ" "$(cat "$TMP/dns1.log")"
 expect_fail "知らない名前は解決できない" L python3 "$PROBE" dns "$ROUTER_LAN_ADDR" "nonexistent.example" A
+# DNS リバインディングの対策（stop-dns-rebind）：上流が LAN の中のアドレスを答えた応答は、端末に返さない
+rb=$(L python3 "$PROBE" dns "$ROUTER_LAN_ADDR" "$REBIND_NAME" A 2>&1); rbrc=$?
+[ "$rbrc" != 0 ] && ! echo "$rb" | grep -q "$LAN3.77" && grep -q "query from .* $REBIND_NAME A" "$TMP/dns1.log" &&
+    ok "上流がプライベートアドレスを答えた名前は、端末に返さない（上流へのクエリは届いている）" || ng "DNS リバインディングの対策" "rc=$rbrc $rb $(grep -c "$REBIND_NAME" "$TMP/dns1.log")"
+rb=$(L python3 "$PROBE" dns "$ROUTER_LAN_ADDR" "$LOCALHOST_NAME" A 2>&1)
+[ "$rb" = 127.0.0.1 ] && ok "127.0.0.1 を答える応答は通す（rebind-localhost-ok）" || ng "127.0.0.1 の応答" "$rb"
+rb=$(L python3 "$PROBE" dns "$ROUTER_LAN_ADDR" lanhost.lan A 2>&1)
+[ -n "$rb" ] && [ "$rb" = "$(lan4 | cut -d/ -f1)" ] && ok "LAN の端末の名前（DHCP で受け取った名前＋ドメイン）は、プライベートアドレスでも答える（lanhost.lan → $rb）" || ng "LAN の端末の名前" "$rb / $(cat "$SVC_DIR/dnsmasq/leases" 2>&1)"
+rb=$(L python3 "$PROBE" dns "$ROUTER_LAN_ADDR" "$REBIND_OK_NAME" A 2>&1)
+[ "$rb" = "$LAN3.78" ] && ok "例外にしたドメイン（[dns] rebind_ok）は、プライベートアドレスの応答も返す" || ng "rebind_ok" "$rb"
 nat=$(xstat lan_nat)
 expect_ok "解決した IPv4 アドレスへ ping" L ping -c 2 -W 2 "$r4a"
 expect_ok "解決した IPv4 アドレスへ TCP" L python3 -c 'import socket, sys
@@ -321,11 +339,19 @@ echo "[8] セグメントへ時刻を提供する構成（services = [\"ntp\"]�
 # 届くことは seg-check.sh）。chronyd は、net up が置き直した断片を読んで起動し直す。mapex run は動かしたままにする
 R ip link add "$ROUTER_SEG_IF" type dummy
 export NET_SEG=1 NET_SEG_XDP=false NET_SEG_SERVICES='"ntp"'
-if net_up xdp >"$TMP/up-seg.log" 2>&1 && ! grep -q binddevice "$SVC_CHRONY_FRAGMENT" && grep -qx allow "$SVC_CHRONY_FRAGMENT"; then
+if net_up xdp >"$TMP/up-seg.log" 2>&1 && ! grep -q binddevice "$SVC_CHRONY_FRAGMENT" && ! grep -qx 'allow\|allow .*/0\|allow .*:.*' "$SVC_CHRONY_FRAGMENT" &&
+    grep -qx "allow $LAN3.0/$LAN_PLEN" "$SVC_CHRONY_FRAGMENT" && grep -qx "allow ${SEG_ROUTER_ADDR%.*}.0/$SEG_PLEN" "$SVC_CHRONY_FRAGMENT"; then
     ip netns exec "$NS_ROUTER" chronyd -d -x -f "$SVC_CHRONY_DIR/mapex-testbed.conf" >"$TMP/chrony2.log" 2>&1 & PIDS+=($!); CHRONY_PID=$!
     listen_any() { R ss -lnuH | awk '$4 ~ /:123$/ {print $4}' | grep -qx '0.0.0.0:123\|\*:123\|\[::\]:123'; }
     wait_for 5 listen_any && ok "chronyd の待ち受けは、IF を固定しない（$(R ss -lnuH | awk '$4 ~ /:123$/ {print $4}' | tr '\n' ' ')）" || ng "chronyd の待ち受け（IF を固定しない）" "$(R ss -lnu; tail -5 "$TMP/chrony2.log")"
+    ok "chrony の断片の allow は、家の LAN・セグメント・その先の静的経路の宛先だけ（$(grep '^allow' "$SVC_CHRONY_FRAGMENT" | tr '\n' ';')）"
     r=$(L python3 "$PROBE" ntp "$ROUTER_LAN_ADDR" 2>&1) && ok "家の LAN からは、NTP の応答がある（$r）" || ng "NTP（家の LAN）" "$r $(tail -3 "$TMP/chrony2.log")"
+    # chronyd 自身の制限：nftables の制限を一時的に外しても、allow に無い相手（管理用の側）には応答しない
+    R nft list table inet mapex_fw >"$TMP/fw.save"
+    R nft flush chain inet mapex_fw input
+    expect_fail "ルーター自身宛ての通信の制限が無くても、chronyd は allow に無い相手（管理用の側）に応答しない" nsx "$NS_MGMT" python3 "$PROBE" ntp "$ROUTER_MGMT_ADDR"
+    expect_ok "（同じ状態で、家の LAN からは応答がある）" L python3 "$PROBE" ntp "$ROUTER_LAN_ADDR"
+    R nft delete table inet mapex_fw; R nft -f "$TMP/fw.save" || ng "nftables の復元"
     m0=$(fw_counter mgmt_dropped); w0=$(fw_counter wan_dropped)
     expect_fail "管理用の側からは、NTP の応答が無い" nsx "$NS_MGMT" python3 "$PROBE" ntp "$ROUTER_MGMT_ADDR"
     expect_fail "WAN 側（mx-ngn）からは、NTP の応答が無い" nsx "$NS_NGN" python3 "$PROBE" ntp "$ROUTER_WAN_LL%$NGN_CE_IF"
@@ -339,4 +365,4 @@ unset NET_SEG NET_SEG_XDP NET_SEG_SERVICES
 
 echo
 echo "結果: PASS $PASS / FAIL $FAIL"
-testbed_finish "$PASS" "$FAIL" 70
+testbed_finish "$PASS" "$FAIL" 77
