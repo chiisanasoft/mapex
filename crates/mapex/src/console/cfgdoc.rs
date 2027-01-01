@@ -38,6 +38,8 @@ enum Kind {
     /// 決まった値のどれか
     Choice(&'static [&'static str]),
     StrList,
+    /// 名前（ドメインなど）の一覧。英数字と - . _ だけ（`lansvc` の `check_token` と同じ）
+    TokenList,
     /// `[[dhcp.hosts]]`（mac・address・name）
     Hosts,
     /// 書き込みだけ（値は画面へ返さない）
@@ -66,6 +68,7 @@ const EDITABLE: &[(&str, &[(&str, Kind)])] = &[
             ("enabled", Kind::Bool),
             ("upstream", Kind::StrList),
             ("use_for_router", Kind::Bool),
+            ("rebind_ok", Kind::TokenList),
         ],
     ),
     (
@@ -435,6 +438,13 @@ fn list_item(
     (errors.len() == before).then_some(out)
 }
 
+/// dnsmasq の設定の 1 行に入れてよい値か（`lansvc` の `check_token` と同じ：英数字と - . _）。
+fn is_token(s: &str) -> bool {
+    !s.is_empty()
+        && s.chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '.' || c == '_')
+}
+
 fn check_string(path: &str, s: &str) -> Result<(), FieldError> {
     if s.len() > MAX_STRING {
         return Err(field_error(path, "長すぎます"));
@@ -474,7 +484,7 @@ fn to_item(path: &str, kind: Kind, value: &Value) -> Result<Option<Item>, FieldE
                 format!("{} のどれかを指定します", choices.join("・")),
             )),
         },
-        Kind::StrList => {
+        Kind::StrList | Kind::TokenList => {
             let Some(items) = value.as_array() else {
                 return Err(field_error(path, "一覧で指定します"));
             };
@@ -490,6 +500,12 @@ fn to_item(path: &str, kind: Kind, value: &Value) -> Result<Option<Item>, FieldE
                     return Err(field_error(path, "空でない文字列の一覧で指定します"));
                 };
                 check_string(path, s)?;
+                if matches!(kind, Kind::TokenList) && !is_token(s) {
+                    return Err(field_error(
+                        path,
+                        "使えない文字が含まれています（英数字と - . _ だけ）",
+                    ));
+                }
                 array.push(s);
             }
             Ok(Some(toml_edit::value(array)))
@@ -943,7 +959,7 @@ enabled = true
                 "datapath": { "mode": "fast" },
                 "timeouts": { "udp": -1 },
                 "dhcp": { "hosts": [{ "mac": "00:00:5e:00:53:12" }] },
-                "dns": { "upstream": ["a\nb"] },
+                "dns": { "upstream": ["a\nb"], "rebind_ok": ["nas.example", "a b.example"] },
             }),
         )
         .unwrap_err();
@@ -957,8 +973,37 @@ enabled = true
             "timeouts.udp",
             "dhcp.hosts[0].address",
             "dns.upstream",
+            "dns.rebind_ok",
         ] {
             assert!(paths.contains(&p), "{p}: {paths:?}");
+        }
+    }
+
+    #[test]
+    fn rebind_ok_takes_domain_names_only() {
+        let text = merge(
+            BASE,
+            &json!({ "dns": { "rebind_ok": ["nas.example", "corp_1.example-net"] } }),
+        )
+        .unwrap();
+        let t: toml::Table = toml::from_str(&text).unwrap();
+        assert_eq!(t["dns"]["rebind_ok"][0].as_str(), Some("nas.example"));
+        assert_eq!(
+            t["dns"]["rebind_ok"][1].as_str(),
+            Some("corp_1.example-net")
+        );
+        assert_eq!(
+            view(&t, false)["dns"]["rebind_ok"],
+            json!(["nas.example", "corp_1.example-net"])
+        );
+        // 空の一覧は、キーを消す
+        let cleared = merge(&text, &json!({ "dns": { "rebind_ok": [] } })).unwrap();
+        let t: toml::Table = toml::from_str(&cleared).unwrap();
+        assert!(t["dns"].get("rebind_ok").is_none());
+        // dnsmasq の設定の 1 行に別の指定を足せる文字は、受け付けない
+        for bad in ["a/b", "a b", "a,b", "a#b", "例.example", "/x/"] {
+            let errors = merge(BASE, &json!({ "dns": { "rebind_ok": [bad] } })).unwrap_err();
+            assert_eq!(errors[0].path.as_deref(), Some("dns.rebind_ok"), "{bad}");
         }
     }
 

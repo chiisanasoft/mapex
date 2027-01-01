@@ -201,6 +201,11 @@ const ITEMS: &[(&str, &str, &str)] = &[
         "security",
         "WAN 側から届く待ち受け（待ち受けと nftables）",
     ),
+    (
+        "forward",
+        "security",
+        "トンネルから入る転送の制限（nftables）",
+    ),
     ("ssh", "security", "SSH の設定"),
     ("console", "security", "管理画面の待ち受けとパスワード"),
     ("files", "security", "秘密の値を持つファイルの権限"),
@@ -1778,6 +1783,104 @@ fn judge_wan_listen(
     })
 }
 
+/// nftables の `inet mapex_fw` の forward の、トンネルの IF から入る転送の制限を確認した結果。
+#[derive(Debug, Default, PartialEq, Eq)]
+struct FwdCheck {
+    /// トンネルの IF から入る転送を、条件なしで破棄する規則がある
+    tunnel_drop: bool,
+    /// その規則より前にある、トンネルから入る転送に当たりうる「通す」規則（応答だけを通す規則は除く）
+    early_accept: Vec<String>,
+    /// カウンター forward_tunnel_dropped の値（パケット数）
+    dropped: Option<u64>,
+}
+
+impl FwdCheck {
+    fn sound(&self) -> bool {
+        self.tunnel_drop && self.early_accept.is_empty()
+    }
+}
+
+/// `nft -j list table inet mapex_fw` の出力から、トンネルの IF から入る転送の制限を確認する。
+fn check_forward(json: &Value, tunnel: &str) -> FwdCheck {
+    let mut c = FwdCheck::default();
+    for expr in chain_rules(json, "forward") {
+        // 入力の IF を限らない規則と、トンネルの IF を含む規則だけが、トンネルから入る転送に当たる
+        let iif = iif_of(expr);
+        if iif.as_ref().is_some_and(|v| !v.iter().any(|i| i == tunnel)) {
+            continue;
+        }
+        let only_tunnel = iif.as_ref().is_some_and(|v| v.len() == 1);
+        let m = matches(expr);
+        match verdict(expr) {
+            Verdict::Drop if only_tunnel && m.len() == 1 => {
+                c.tunnel_drop = true;
+                break;
+            }
+            Verdict::Accept => {
+                // 応答（ct state established・related）だけを通す規則は、設計どおり
+                let rest: Vec<_> = m
+                    .iter()
+                    .filter(|(n, _)| n != "meta iifname" && n != "meta iif")
+                    .collect();
+                let reply = rest.len() == 1
+                    && rest[0].0 == "ct state"
+                    && right_values(rest[0].1)
+                        .iter()
+                        .all(|v| v == "established" || v == "related");
+                if !reply {
+                    c.early_accept.push(describe(expr));
+                }
+            }
+            _ => {}
+        }
+    }
+    c.dropped = json["nftables"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|item| &item["counter"])
+        .find(|v| v["name"].as_str() == Some("forward_tunnel_dropped"))
+        .and_then(|v| v["packets"].as_u64());
+    c
+}
+
+/// `fw`：Err は nftables を読めない、Ok(None) はテーブルが無い。
+fn judge_forward(fw: &Result<Option<FwdCheck>, String>) -> Item {
+    let mut j = Judge::new("forward");
+    let restart = "sudo systemctl restart mapex-net で規則を入れ直す（mapex のサービスがすべて起動し直され、通信が一度止まる）。実行ファイルが古い（この規則を入れない版の）場合は、更新してから起動し直す。";
+    match fw {
+        Err(e) => j.unknown(format!("nftables の規則を読めない：{e}")),
+        Ok(None) => {
+            j.err(format!(
+                "nftables のテーブル inet {} が無く、トンネルから入る転送を制限していない",
+                net::FW_TABLE
+            ));
+            j.action(restart);
+        }
+        Ok(Some(c)) => {
+            if !c.tunnel_drop {
+                j.err("nftables の forward に、トンネルの IF から入る転送を破棄する規則（forward_tunnel_dropped）が無い。XDP を載せていないあいだ、外から LAN の端末宛てに始まる通信が転送される");
+            }
+            for r in &c.early_accept {
+                j.err(format!(
+                    "nftables の forward に、トンネルから入る転送を通す、設計に無い規則がある：{r}"
+                ));
+            }
+            if c.sound() {
+                j.note("nftables（inet mapex_fw）の forward：トンネルの IF から入る転送は、LAN 側から始まった通信の応答（established・related）だけ通し、残りは forward_tunnel_dropped に数えて破棄する");
+                if let Some(n) = c.dropped {
+                    j.note(format!(
+                        "破棄したパケット（forward_tunnel_dropped。mapex-net の起動から）：{n} 個"
+                    ));
+                }
+            } else {
+                j.action(restart);
+            }
+        }
+    }
+    j.finish("トンネルから入る転送は、応答だけ通している（外から始まる通信は破棄する）")
+}
+
 /// `sshd -T` の出力（`キー 値` の行。キーは小文字）。
 fn parse_sshd(text: &str) -> HashMap<String, Vec<String>> {
     let mut map: HashMap<String, Vec<String>> = HashMap::new();
@@ -2543,7 +2646,7 @@ fn check_secnet(env: &Env) -> Vec<Item> {
     let socks = collect::cmd("ss", &["-H", "-l", "-n", "-t", "-u", "-p"])
         .map(|t| parse_ss(&t))
         .map_err(err_text);
-    let fw = collect::cmd("nft", &["list", "tables"])
+    let table: Result<Option<Value>, String> = collect::cmd("nft", &["list", "tables"])
         .map_err(err_text)
         .and_then(|t| {
             let present = parse_nft_tables(&t)
@@ -2553,9 +2656,14 @@ fn check_secnet(env: &Env) -> Vec<Item> {
                 return Ok(None);
             }
             collect::cmd_json("nft", &["-j", "list", "table", "inet", net::FW_TABLE])
-                .map(|v| Some(check_fw(&v, &s.wan_iface, TUNNEL_IFACE, backup)))
+                .map(Some)
                 .map_err(err_text)
         });
+    let table = table.as_ref().map(Option::as_ref).map_err(String::clone);
+    let fw = table
+        .clone()
+        .map(|t| t.map(|v| check_fw(v, &s.wan_iface, TUNNEL_IFACE, backup)));
+    let fwd = table.map(|t| t.map(|v| check_forward(v, TUNNEL_IFACE)));
     let sshd = collect::cmd("sshd", &["-T"])
         .map(|t| parse_sshd(&t))
         .map_err(err_text);
@@ -2567,6 +2675,7 @@ fn check_secnet(env: &Env) -> Vec<Item> {
     let list = socks.as_ref().ok().map(Vec::as_slice);
     vec![
         judge_wan_listen(&socks, &fw, &sides, &s.wan_iface, backup),
+        judge_forward(&fwd),
         judge_ssh(sshd, list, &sides),
         judge_console(
             env.port,
@@ -2811,7 +2920,7 @@ pub async fn run(app: Arc<App>) -> Option<Arc<Value>> {
         blocking(&["disk", "memory", "reboot", "boot", "cert"], check_host),
         blocking(&["updates"], check_updates),
         blocking(&["auto_update"], check_auto_update),
-        blocking(&["wan_listen", "ssh", "console"], check_secnet),
+        blocking(&["wan_listen", "forward", "ssh", "console"], check_secnet),
         blocking(&["files", "sysctl"], check_hardening),
     ];
     let mut items = Vec::new();
@@ -3549,6 +3658,23 @@ mod tests {
                 { "counter": "wan_dropped" }, { "drop": null }] } },
             { "rule": { "family": "inet", "table": "mapex_fw", "chain": "in_mgmt", "handle": 23, "expr": [
                 { "match": { "op": "==", "left": { "payload": { "protocol": "tcp", "field": "dport" } }, "right": 22 } }, { "accept": null }] } },
+            { "counter": { "family": "inet", "name": "forward_tunnel_dropped", "table": "mapex_fw", "handle": 6, "packets": 7, "bytes": 420 } },
+            { "chain": { "family": "inet", "table": "mapex_fw", "name": "forward", "handle": 5, "type": "filter", "hook": "forward", "prio": 0, "policy": "accept" } },
+            { "rule": { "family": "inet", "table": "mapex_fw", "chain": "forward", "handle": 30, "expr": [
+                { "match": { "op": "==", "left": { "meta": { "key": "iifname" } }, "right": { "set": ["mgmt0"] } } }, { "counter": "forward_dropped" }, { "drop": null }] } },
+            { "rule": { "family": "inet", "table": "mapex_fw", "chain": "forward", "handle": 31, "expr": [
+                { "match": { "op": "==", "left": { "meta": { "key": "nfproto" } }, "right": "ipv6" } },
+                { "match": { "op": "==", "left": { "meta": { "key": "iifname" } }, "right": "wan0" } },
+                { "match": { "op": "==", "left": { "meta": { "key": "oifname" } }, "right": "lan0" } },
+                { "jump": { "target": "forward6_in" } }] } },
+            { "rule": { "family": "inet", "table": "mapex_fw", "chain": "forward", "handle": 32, "expr": [
+                { "match": { "op": "==", "left": { "meta": { "key": "iifname" } }, "right": "wan0" } }, { "counter": "forward_dropped" }, { "drop": null }] } },
+            { "rule": { "family": "inet", "table": "mapex_fw", "chain": "forward", "handle": 33, "expr": [
+                { "match": { "op": "==", "left": { "meta": { "key": "iifname" } }, "right": "map0" } },
+                { "match": { "op": "in", "left": { "ct": { "key": "state" } }, "right": ["established", "related"] } },
+                { "accept": null }] } },
+            { "rule": { "family": "inet", "table": "mapex_fw", "chain": "forward", "handle": 34, "expr": [
+                { "match": { "op": "==", "left": { "meta": { "key": "iifname" } }, "right": "map0" } }, { "counter": "forward_tunnel_dropped" }, { "drop": null }] } },
         ]})
     }
 
@@ -3570,6 +3696,87 @@ mod tests {
             .as_array_mut()
             .unwrap()
             .retain(|v| v["rule"]["handle"] != handle);
+    }
+
+    #[test]
+    fn forward_rules_are_checked() {
+        let c = check_forward(&fw_json(), "map0");
+        assert!(c.sound(), "{c:?}");
+        assert_eq!(c.dropped, Some(7));
+        let item = judge_forward(&Ok(Some(c)));
+        assert_eq!(item.level, Level::Ok);
+        assert!(item.actions.is_empty());
+        // 破棄する規則が無い（この規則を入れない版の net up が入れたテーブル）
+        let mut v = fw_json();
+        remove_rule(&mut v, 33);
+        remove_rule(&mut v, 34);
+        let c = check_forward(&v, "map0");
+        assert!(!c.tunnel_drop && !c.sound());
+        let item = judge_forward(&Ok(Some(c)));
+        assert_eq!(item.level, Level::Err);
+        assert!(item.summary.contains("forward_tunnel_dropped"));
+        assert_eq!(item.actions.len(), 1);
+        // 別の IF 名の規則では足りない
+        assert!(!check_forward(&fw_json(), "ip6tnl1").tunnel_drop);
+        // 出力の IF などの条件が付いた破棄では足りない
+        let mut v = fw_json();
+        insert_rule(
+            &mut v,
+            "forward",
+            4,
+            json!([
+            { "match": { "op": "==", "left": { "meta": { "key": "iifname" } }, "right": "map0" } },
+            { "match": { "op": "==", "left": { "meta": { "key": "oifname" } }, "right": "seg0" } },
+            { "drop": null }]),
+        );
+        remove_rule(&mut v, 34);
+        assert!(!check_forward(&v, "map0").tunnel_drop);
+        // 破棄より前に、トンネルから入る転送を通す規則（IF を限らないものを含む）
+        let mut v = fw_json();
+        insert_rule(
+            &mut v,
+            "forward",
+            0,
+            json!([
+            { "match": { "op": "==", "left": { "payload": { "protocol": "tcp", "field": "dport" } }, "right": 8080 } },
+            { "accept": null }]),
+        );
+        insert_rule(
+            &mut v,
+            "forward",
+            4,
+            json!([
+            { "match": { "op": "==", "left": { "meta": { "key": "iifname" } }, "right": "map0" } },
+            { "match": { "op": "==", "left": { "payload": { "protocol": "ip", "field": "daddr" } }, "right": "192.168.1.10" } },
+            { "accept": null }]),
+        );
+        let c = check_forward(&v, "map0");
+        assert!(c.tunnel_drop && !c.sound());
+        assert_eq!(
+            c.early_accept,
+            [
+                "tcp dport 8080 accept",
+                "meta iifname map0 ip daddr <アドレス> accept"
+            ]
+        );
+        assert_eq!(judge_forward(&Ok(Some(c))).level, Level::Err);
+        // 破棄より後の規則と、ほかの IF に限った通す規則は、対象にしない
+        let mut v = fw_json();
+        insert_rule(
+            &mut v,
+            "forward",
+            0,
+            json!([
+            { "match": { "op": "==", "left": { "meta": { "key": "iifname" } }, "right": "lan0" } },
+            { "accept": null }]),
+        );
+        assert!(check_forward(&v, "map0").sound());
+        // テーブルが無い・読めない
+        assert_eq!(judge_forward(&Ok(None)).level, Level::Err);
+        assert_eq!(
+            judge_forward(&Err("nft を実行できない".into())).level,
+            Level::Unknown
+        );
     }
 
     #[test]

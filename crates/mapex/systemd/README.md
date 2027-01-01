@@ -330,7 +330,7 @@ sudo systemd-run --unit=mapex-swap --collect /usr/local/sbin/mapex-swap arm \
   （権限 600。保存するのは、トークンの SHA-256 と時刻だけ。CSRF トークンは、セッションの値から計算するので保存しない）に残るので、起動し直した後も、ログインし直さずに同じ画面から確定できる。LAN 側のアドレスを変えた場合は、
   新しいアドレスで開いてログインし直す（Cookie がホストごとのため）。待ち受けるアドレスが変わると、`mapex serve` は終了し、
   unit の起動し直しで、新しいアドレスの待ち受け・証明書・Host の許可リストになる
-- 画面から編集できる範囲：`[lan] address`、`[dhcp]`（固定の割り当てを含む）、`[dns]`、`[lan_ipv6]`、`[ntp]`、`[datapath] mode`、
+- 画面から編集できる範囲：`[lan] address`、`[dhcp]`（固定の割り当てを含む）、`[dns]`（DNS リバインディングの対策の例外のドメイン `rebind_ok` を含む。使える文字は英数字と `-` `.` `_` だけ）、`[lan_ipv6]`、`[ntp]`、`[datapath] mode`、
   `[timeouts]`、`[syslog]`、`[snmp]`、`[[segments]]`・`[[routes]]`（「インターフェース」の画面）、`[[forward_rules]]`（「ファイアウォール」の画面。並べ替えができる）。
   表の配列（`[[segments]]`・`[[routes]]`・`[[forward_rules]]`）は、一覧の全体を置き換える（その節の中のコメントは残らない）。セグメントの IF は、本体にある IF のうち、
   役割（WAN・家の LAN・管理用・予備の回線・トンネル）の無いものから選ぶ（`GET /api/v1/interfaces/choices`）。値の形（名前に使える文字、IPv4 アドレスとして読めること、決まった値）は
@@ -357,8 +357,8 @@ sudo systemd-run --unit=mapex-swap --collect /usr/local/sbin/mapex-swap arm \
   IPv6 が `2001:4860:4860::8888`、名前が `example.com`
 - NAT の破棄（`lan_drop_full_*`・`lan_drop_race`）の「直近の増加」は、管理画面が 1 秒ごとに読んだ値の履歴（最大 10 分）から求める
 
-項目は全部で 25。次の 4 項目は、設定に応じて出す（出さない項目は、件数にも数えない）：NAT 表・NIC の設定（LRO・RSS）・起動オプション（IOMMU）は
-`mode = "xdp"` のときだけ、予備の回線は `[backup]` が有効なときだけ。`mode = "xdp"` で `[backup]` が無ければ 24 項目、`mode = "fallback"` で `[backup]` が無ければ 21 項目になる。
+項目は全部で 26（2027-01-01 に、トンネルから入る転送の制限を足した）。次の 4 項目は、設定に応じて出す（出さない項目は、件数にも数えない）：NAT 表・NIC の設定（LRO・RSS）・起動オプション（IOMMU）は
+`mode = "xdp"` のときだけ、予備の回線は `[backup]` が有効なときだけ。`mode = "xdp"` で `[backup]` が無ければ 25 項目、`mode = "fallback"` で `[backup]` が無ければ 22 項目になる。
 
 判断の基準
 
@@ -385,6 +385,7 @@ sudo systemd-run --unit=mapex-swap --collect /usr/local/sbin/mapex-swap arm \
 | ホスト | 起動オプション（IOMMU） | — | IOMMU が有効で、`iommu.passthrough=1`・`intel_iommu=off` などが無い | — |
 | ホスト | 管理画面の証明書 | 期限切れ | 期限まで 30 日未満 | 期限を読めない |
 | セキュリティ | WAN 側から届く待ち受け | `inet mapex_fw` が無い。input の規則が設計と違う（WAN・トンネル・予備の回線の IF の規則が無い、最後に破棄していない、設計に無い許可がある） | 規則は設計どおりで、WAN 側の IF のアドレスで待ち受けるサービスがある（DHCPv6 クライアントなどを除く） | `ss`・`nft` を実行できない |
+| セキュリティ | トンネルから入る転送の制限（nftables） | `inet mapex_fw` が無い。forward に、トンネルの IF から入る転送を破棄する規則（`forward_tunnel_dropped` に数える規則）が無い。その規則より前に、トンネルから入る転送を通す、設計に無い規則がある（応答だけを通す規則は設計どおり）。対処は、`mapex-net` を起動し直す（実行ファイルが古い場合は、更新してから起動し直す） | ― | `nft` を実行できない |
 | セキュリティ | SSH の設定 | パスワード認証が有効。空のパスワードを許可 | キーボード対話の認証が有効。`PermitRootLogin yes`。WAN 側のアドレスで待ち受け | `sshd -T` を実行できない |
 | セキュリティ | 管理画面の待ち受けとパスワード | 全アドレス・WAN 側のアドレスで待ち受け | 管理用の IF のアドレスで待ち受け。パスワードのファイルが 365 日より古い。以前の置き場所にファイルが残っている | 待ち受けを読めない |
 | セキュリティ | 秘密の値を持つファイルの権限 | パスワード・鍵のファイルを、ほかの利用者が読める。設定ファイルをほかの利用者が書ける | そのほかのファイル・ディレクトリの権限が設計より広い。持ち主が root 以外 | 読めない |
@@ -392,10 +393,12 @@ sudo systemd-run --unit=mapex-swap --collect /usr/local/sbin/mapex-swap arm \
 
 - 「導入時のままの管理者パスワード」は判定できない（既定のパスワードが無く、最初も `mapex serve passwd` で設定するため）。パスワードのファイルの更新日時で判断する
 - `rp_filter` は、mapex が設定しないので、値の表示だけ
-- 実機（2027-01-01。管理画面の API 経由で 1 回実行）：所要 1.0 秒。24 項目（`mode = "xdp"`、`[backup]` なし）のうち、正常 22・注意 2・異常 0・確認できない 0。
+- 実機（2027-01-01。管理画面の API 経由で 1 回実行）：所要 1.0 秒。25 項目（`mode = "xdp"`、`[backup]` なし）のうち、正常 23・注意 2・異常 0・確認できない 0。
+  トンネルから入る転送の制限の項目は正常で、設計に無い規則の誤検知は無かった。注意の 2 件は、未適用のセキュリティの更新と、以前の置き場所に残っているパスワードのファイル
+  （この項目を足す前の版でも、24 項目のうち正常 22・注意 2 で、注意は同じ 2 件）。
   制限つきの unit（`ProtectSystem=strict` など）の中から、`systemctl`・`chronyc`・`apt-get -s`・`apt-config`・`sshd -T`・`ss -p`・`nft` をすべて実行できた。unit の制限は変更していない
 - コマンドを実行できない項目は「確認できない」になり、理由（コマンドのエラー）が出る
-- 未確認：`mode = "fallback"`・`[backup]` を有効にした設定での実機の結果、異常の検出の実機での動作（testbed では、ip rule の削除・WAN 側のアドレスでの待ち受け・`mapex run` の停止で確認した）
+- 未確認：`mode = "fallback"`・`[backup]` を有効にした設定での実機の結果、異常の検出の実機での動作（testbed では、ip rule の削除・forward の規則の削除・WAN 側のアドレスでの待ち受け・`mapex run` の停止で確認した）
 
 ### unit の制限
 
@@ -409,7 +412,7 @@ sudo systemd-run --unit=mapex-swap --collect /usr/local/sbin/mapex-swap arm \
 
 ### 確認の範囲
 
-- testbed：`console-check.sh`（166 項目。うちシステム診断は 19。Docker、veth だけの構成）。systemd は通していない。設定の変更は、実物の `mapex config` を使い、
+- testbed：`console-check.sh`（170 項目。うちシステム診断は 21。Docker、veth だけの構成）。systemd は通していない。設定の変更は、実物の `mapex config` を使い、
   systemctl・systemd-run を差し替える（`mapex config` の隠し引数 `--test-systemctl`・`--test-systemd-run` を付けて呼ぶスクリプトを、`mapex serve --config-cli` に渡す。`mapex serve` は、`mapex config` へ環境変数を渡さない）。unit の起動・停止は記録するだけ。
   `mapex serve` 自身は、`systemd-run` を使わずに `mapex config` を実行する（testbed 用の引数 `--no-systemd-run`・`--config-state-dir`・`--maint-cmd`）
 - 実機（2026-12-31）：制限つきの unit が systemd で起動し、HTTP/2 でログインして API が応答すること、再起動の後に自動で起動すること
@@ -487,7 +490,7 @@ sudo systemd-run --unit=mapex-swap --collect /usr/local/sbin/mapex-swap arm \
 
 | 変更した節・キー | 起動し直す unit（`impact.restart`） | リンク断（`link_down`） | NAT 表の消去（`nat_reset`） |
 |---|---|---|---|
-| `[dhcp]`（`[[dhcp.hosts]]` を含む）、`[dns] upstream`、`[lan_ipv6] ra` | `mapex-dnsmasq` | 無し | 無し |
+| `[dhcp]`（`[[dhcp.hosts]]` を含む）、`[dns] upstream`・`rebind_ok`、`[lan_ipv6] ra` | `mapex-dnsmasq` | 無し | 無し |
 | `[ntp]`、`[syslog]` | 設定の断片を置き直して、サービスに読み直させる（`impact.restart` には `chrony`・`rsyslog` と出る。mapex の unit は起動し直さない） | 無し | 無し |
 | `[dns] enabled`・`use_for_router` | systemd-resolved の断片の置き直し（変わる場合。`systemd-resolved` と出る）と、`mapex-dnsmasq` | 無し | 無し |
 | `[snmp] community`・`allow_from` | `mapex-snmpd` | 無し | 無し |

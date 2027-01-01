@@ -211,7 +211,7 @@ export interface EditableConfig {
     domain: string | null;
     hosts: DhcpHostEdit[] | null;
   };
-  dns: { enabled: boolean | null; upstream: string[] | null; use_for_router: boolean | null };
+  dns: { enabled: boolean | null; upstream: string[] | null; use_for_router: boolean | null; rebind_ok: string[] | null };
   lan_ipv6: { enabled: boolean | null; subnet_id: number | null; ra: boolean | null };
   ntp: { enabled: boolean | null; servers: string[] | null; serve_lan: boolean | null; serve_unsynced: boolean | null };
   datapath: { mode: "xdp" | "fallback" | null };
@@ -512,6 +512,7 @@ export interface Lan {
     upstream_configured: string[];
     upstream_received: string[];
     use_for_router: boolean;
+    rebind_ok: string[];
     segment_ifaces: string[];
   } | null;
   ipv6: { enabled: boolean; subnet_id: number | null; prefix: string | null; router_address: string | null; ra: boolean };

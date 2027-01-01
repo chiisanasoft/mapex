@@ -77,6 +77,10 @@ const selfcheckResult = (ranAt: number) => {
         "全アドレスで待ち受けているサービス（WAN 側からは nftables が破棄する）：tcp 22（sshd）、udp 123（chronyd）",
         "nftables（inet mapex_fw）：WAN の IF から通すのは、ICMPv6 の近隣探索・RA・エラー、DHCPv6 クライアント宛て（UDP 546）、BR からの IPv4-in-IPv6 だけ。残りは破棄する。トンネルから届くルーター自身宛ての通信は、すべて破棄する",
       ]),
+      ci("forward", "トンネルから入る転送の制限（nftables）", "ok", "トンネルから入る転送は、応答だけ通している（外から始まる通信は破棄する）", [
+        "nftables（inet mapex_fw）の forward：トンネルの IF から入る転送は、LAN 側から始まった通信の応答（established・related）だけ通し、残りは forward_tunnel_dropped に数えて破棄する",
+        "破棄したパケット（forward_tunnel_dropped。mapex-net の起動から）：0 個",
+      ]),
       ci("ssh", "SSH の設定", "unknown", "sshd -T で、有効な設定を読めない：sshd が 5 秒で終わらなかった", [["unknown", "sshd -T で、有効な設定を読めない：sshd が 5 秒で終わらなかった"]]),
       ci("console", "管理画面の待ち受けとパスワード", "warn", "以前の置き場所（/etc/mapex/console.passwd）に、パスワードのファイルが残っている", [
         ["warn", "以前の置き場所（/etc/mapex/console.passwd）に、パスワードのファイルが残っている"], "待ち受け：192.168.1.1（TCP 8443。LAN 側）", "管理者パスワードの最終変更：1 日 2 時間前（argon2id のハッシュで保存。1 年を超えると注意にする）",
@@ -166,7 +170,7 @@ const routes: Record<string, () => unknown> = {
   lan: () => ({
     iface: "lan0", address: "192.168.1.1/24",
     dhcp: { range_start: "192.168.1.100", range_end: "192.168.1.199", netmask: "255.255.255.0", lease_secs: 43200, router: "192.168.1.1", dns_servers: ["192.168.1.1"], domain: "home.example", hosts: [{ mac: "00:00:5e:00:53:11", address: "192.168.1.10", name: "host-1" }] },
-    dns: { upstream_configured: [], upstream_received: ["2001:db8:ffff::53"], use_for_router: true, segment_ifaces: [] },
+    dns: { upstream_configured: [], upstream_received: ["2001:db8:ffff::53"], use_for_router: true, rebind_ok: ["nas.example"], segment_ifaces: [] },
     ipv6: { enabled: true, subnet_id: 1, prefix: "2001:db8:42:a701::/64", router_address: "2001:db8:42:a701::1", ra: true },
     ntp: { servers: [], serve_lan: true, serve_unsynced: false, segments: false }, dnsmasq_needed: true,
     segments: [], routes: [], forward_rules: [], local_prefixes: ["192.168.1.0/24"],
@@ -208,7 +212,7 @@ const initialConfig = (): Cfg => ({
   lan: { address: "192.168.1.1/24" },
   dhcp: { enabled: true, range_start: "192.168.1.100", range_end: "192.168.1.199", lease_secs: 43200, router: null, dns_servers: null, domain: "home.example",
     hosts: [{ mac: "00:00:5e:00:53:11", address: "192.168.1.10", name: "host-1" }] },
-  dns: { enabled: true, upstream: null, use_for_router: true },
+  dns: { enabled: true, upstream: null, use_for_router: true, rebind_ok: ["nas.example"] },
   lan_ipv6: { enabled: true, subnet_id: 1, ra: true },
   ntp: { enabled: true, servers: null, serve_lan: true, serve_unsynced: false },
   datapath: { mode: "xdp" },

@@ -942,6 +942,7 @@ pub fn lan(ctx: &Ctx) -> Value {
             "upstream_configured": d.upstream,
             "upstream_received": received,
             "use_for_router": d.router_resolver.is_some(),
+            "rebind_ok": d.rebind_ok,
             "segment_ifaces": sv.dns_segment_ifaces,
         })),
         "ipv6": {

@@ -52,6 +52,7 @@ export function LanPage() {
                       </>,
                     ],
                     [t.lan.useForRouter, d.dns.use_for_router ? t.common.yes : t.common.no],
+                    [t.lan.rebindOk, d.dns.rebind_ok.length > 0 ? <List items={d.dns.rebind_ok} /> : null],
                   ]}
                 />
               ) : (

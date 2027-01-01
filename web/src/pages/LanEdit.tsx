@@ -53,6 +53,14 @@ export function LanEdit() {
                     error={form.errorFor("dns.use_for_router")}
                     disabled={off}
                   />
+                  <ListField
+                    label={t.lanEdit.dnsRebindOk}
+                    value={c.dns.rebind_ok}
+                    onChange={(v) => form.set("dns", "rebind_ok", v)}
+                    error={form.errorFor("dns.rebind_ok")}
+                    hint={t.lanEdit.dnsRebindOkHint}
+                    disabled={off}
+                  />
                 </div>
               </Card>
               <Card title={t.lanEdit.dhcp} span={6}>

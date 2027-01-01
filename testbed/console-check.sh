@@ -297,6 +297,7 @@ check "システム診断：全体の上限（15 秒）の中で終わる" "True
 check "システム診断：testbed で読めない項目（unit・時刻の同期・SSH・OS の更新）は「確認できない」" "unknown unknown unknown unknown" "$(sclv units time ssh updates)" "$out"
 check "システム診断：XDP・プレフィックス・疎通（IPv4・IPv6）・ip rule と nftables・リンク・証明書は「正常」" "ok ok ok ok ok ok ok" "$(sclv datapath prefix ipv4 ipv6 routing link cert)" "$out"
 check "システム診断：WAN 側から届く待ち受けは無い（待ち受けと nftables の規則の両方を見る）" ok "$(sclv wan_listen)" "$out"
+check "システム診断：トンネルから入る転送は、応答だけ通している（forward の規則 forward_tunnel_dropped）" ok "$(sclv forward)" "$out"
 check "システム診断：予備の回線の項目は、設定が無ければ出さない" - "$(sclv backup)"
 leak=
 for v in "$CE_ADDR" "$CE_IPV4" "${CE_PREFIX%/*}" "$PASSWORD" '$argon2'; do echo "$out" | grep -qF -- "$v" && leak="$leak [$v]"; done
@@ -306,22 +307,30 @@ check "システム診断：直近の結果を、読み取りの API で返す" 
 http -b "$JAR" -D "$TMP/sc.head" "$URL/api/v1/selfcheck/report?format=text" >"$TMP/sc.txt"
 check "システム診断：結果のダウンロード（テキスト）" "200 1 1 1" "$(code) $(grep -ci '^content-disposition: attachment' "$TMP/sc.head") $(grep -c '^mapex システム診断の結果' "$TMP/sc.txt") $(grep -c '^■ セキュリティ' "$TMP/sc.txt")" "$(head -c 400 "$TMP/sc.txt")"
 check "システム診断：結果のダウンロード（JSON）" "$ran" "$(api "selfcheck/report?format=json" | jget 'd["ran_at_unix"]')"
-# 異常の検出：LAN 側の ip rule を消し、WAN 側のアドレス（CE アドレス）で待ち受けるサービスを起動する
+# 異常の検出：LAN 側の ip rule を消し、WAN 側のアドレス（CE アドレス）で待ち受けるサービスを起動し、
+# トンネルから入る転送を破棄する規則（forward の最後の規則）を消す
 ip netns exec "$NS_ROUTER" python3 -c 'import socket, sys, time
 s = socket.socket(socket.AF_INET6, socket.SOCK_STREAM); s.bind((sys.argv[1], 8099)); s.listen(1); time.sleep(60)' "$CE_ADDR" >/dev/null 2>&1 &
 scsrv=$!
 sleep 0.5
 rule=$(R ip rule show | sed -n 's/^1000:[[:space:]]*//p' | head -n 1)
 R ip rule del pref 1000 2>/dev/null
+fwd=$(R nft -a list chain inet mapex_fw forward | grep forward_tunnel_dropped | head -n 1)
+fwdrule=$(echo "$fwd" | sed 's/[[:space:]]*# handle.*$//; s/^[[:space:]]*//')
+R nft delete rule inet mapex_fw forward handle "${fwd##*# handle }"
 out=$(post selfcheck '')
 check "システム診断：mapex の ip rule が消えていると「異常」" err "$(sclv routing)" "$out"
+check "システム診断：トンネルから入る転送を破棄する規則が無いと「異常」" "err 1" "$(sclv forward) $(echo "$out" | jget 'len([i for g in d["result"]["groups"] for i in g["items"] if i["id"] == "forward"][0]["actions"])')" "$out"
 check "システム診断：WAN 側のアドレスで待ち受けるサービスがあると「注意」（nftables が破棄している）。そのアドレスは結果に出さない" "warn 0" "$(sclv wan_listen) $(echo "$out" | grep -cF -- "$CE_ADDR")" "$out"
 kill "$scsrv" 2>/dev/null; wait "$scsrv" 2>/dev/null
 # 消した ip rule を戻す（この確認の mapex run は、net up の状態ファイルの場所を知らないので、入れ直さない）
 # shellcheck disable=SC2086
 R ip rule add pref 1000 $rule
+# 消した規則を、同じ位置（forward の最後）に戻す
+# shellcheck disable=SC2086
+R nft add rule inet mapex_fw forward $fwdrule
 out=$(post selfcheck '')
-check "システム診断：ip rule を戻すと「正常」に戻る" "ok ok" "$(sclv routing wan_listen)" "$out"
+check "システム診断：ip rule と forward の規則を戻すと「正常」に戻る" "ok ok ok" "$(sclv routing wan_listen forward)" "$out"
 
 # ブラウザーと同じ形（Origin を付ける）の変更系のリクエスト。HTTP/2 では Host ヘッダーが無く、:authority で届く
 for v in 2 1.1; do
@@ -454,6 +463,13 @@ post config/confirm '{}' >/dev/null; c1=$(code)
 out=$(post config/rollback '{}')
 grep -q '^udp = 120' "$CFG"
 check "中断された適用は、確定できず（502）、「元に戻す」で片付く" "0 502 200 idle" "$? $c1 $(code) $(echo "$out" | jget 'd["state"]')" "$out"
+http -b "$JAR" -X DELETE -H "x-csrf-token: $CSRF" "$URL/api/v1/config/pending" >/dev/null
+# DNS リバインディングの対策の例外のドメイン（[dns] rebind_ok）
+out=$(put config "{\"version\":\"$(cfgver)\",\"config\":{\"dns\":{\"rebind_ok\":[\"nas.example\",\"a/b.example\"]}}}")
+check "[dns] rebind_ok に使えない文字（英数字と - . _ 以外）は 422" "422 dns.rebind_ok" "$(code) $(echo "$out" | jget 'd["errors"][0]["path"]')" "$out"
+put config "{\"version\":\"$(cfgver)\",\"config\":{\"dns\":{\"rebind_ok\":[\"nas.example\"]}}}" >/dev/null; c1=$(code)
+out=$(api config/pending)
+check "[dns] rebind_ok の変更：保留に登録し、影響は mapex-dnsmasq の起動し直しだけ" "200 ['nas.example'] True False False" "$c1 $(api config | jget 'd["config"]["dns"]["rebind_ok"]') $(echo "$out" | jget '"%s %s %s" % (any(c["section"] == "dns" and c["key"] == "rebind_ok" for c in d["changes"]), "mapex-net" in d["impact"]["restart"], d["impact"]["nat_reset"])')" "$out"
 http -b "$JAR" -X DELETE -H "x-csrf-token: $CSRF" "$URL/api/v1/config/pending" >/dev/null
 # セグメント・静的経路・セグメント間の規則の編集（表の配列。一覧の全体を保留に登録する）
 nsx "$NS_ROUTER" ip link add cseg0 type dummy 2>/dev/null
@@ -674,4 +690,4 @@ check "止めているあいだは、正しいパスワードでも 429" 429 "$(
 
 echo
 echo "PASS $PASS / FAIL $FAIL"
-testbed_finish "$PASS" "$FAIL" 166
+testbed_finish "$PASS" "$FAIL" 170
